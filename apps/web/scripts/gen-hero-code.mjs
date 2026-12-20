@@ -1,5 +1,7 @@
 import { codeToHtml } from 'shiki'
 import { writeFileSync } from 'fs'
+import { fileURLToPath } from 'url'
+import { dirname, resolve } from 'path'
 
 const CODE = `const client = new KikisAppClient({ wallet, network: 'testnet' })
 const result = await client.pay('https://provider.stellar.app/price')
@@ -14,5 +16,7 @@ const out = `// Pre-highlighted at build time with Shiki so the hero snippet nee
 export const HERO_CODE_HTML = ${JSON.stringify(html)}
 export const HERO_CODE = ${JSON.stringify(CODE)}
 `
-writeFileSync('components/landing/heroCodeHtml.ts', out)
+const scriptDir = dirname(fileURLToPath(import.meta.url))
+const outPath = resolve(scriptDir, '../components/landing/heroCodeHtml.ts')
+writeFileSync(outPath, out)
 console.log('wrote heroCodeHtml.ts —', html.length, 'chars of HTML')
