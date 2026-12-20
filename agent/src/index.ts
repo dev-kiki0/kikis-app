@@ -81,6 +81,10 @@ type CloseResult = Awaited<ReturnType<AgentSession['close']>>
 
 const SESSION_CLOSE_TIMEOUT_MS = 5_000
 
+// Upper bound on the optional startup balance diagnostic. If Horizon stalls,
+// startup proceeds to the existing warning path after this deadline.
+const BALANCE_LOOKUP_TIMEOUT_MS = 5_000
+
 const activeSessions = new Set<AgentSession>()
 let shuttingDown = false
 
@@ -194,7 +198,11 @@ async function main(): Promise<void> {
   let startingBalance = '0'
   let trustlineFound = false
   try {
-    const account = await horizonServer.loadAccount(agentAddress)
+    const account = await withTimeout(
+      horizonServer.loadAccount(agentAddress),
+      BALANCE_LOOKUP_TIMEOUT_MS,
+      'horizon.loadAccount()',
+    )
     const usdcBalance = account.balances.find(
       (b) =>
         'asset_code' in b &&
@@ -214,21 +222,6 @@ async function main(): Promise<void> {
   }
 
   log('Init', `[KikisApp Agent] Started. Address: ${agentAddress} Balance: ${startingBalance} USDC`)
-  log('Init', `Network: ${STELLAR_NETWORK}, DailyCap: ${AGENT_DAILY_CAP_USDC} USDC`)
-  log('Init', `SpendStore: FileSpendStore (${AGENT_SPEND_STORE_PATH})`)
-  log('Init', `Provider A: ${PROVIDER_A_URL}`)
-  log('Init', `Provider B: ${PROVIDER_B_URL}`)
+  log('Init', `Network: ${STELLAR_NETWORK}, DailyCap: ${
 
-  const txHashes: {
-    x402?: string
-    mppCharge?: string
-    channelOpen?: string
-    channelClose?: string
-  } = {}
-  let closeResult: CloseResult | null = null
-
-  // ── Step 2: x402 discrete query ───────────────────────────────────────────
-
-  log('x402', 'Qu
-
-/* … truncated 615 chars — edit only what you need near the top … */
+/* … truncated 532 chars — edit only what you need near the top … */

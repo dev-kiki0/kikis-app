@@ -101,6 +101,40 @@ async function closeAllSessions(
   )
 }
 
+// ── Balance diagnostic bound ──────────────────────────────────────────────────
+
+/**
+ * Upper bound (ms) for the optional startup balance diagnostic. Mirrors the
+ * local deadline applied around `horizonServer.loadAccount` in
+ * `agent/src/index.ts` so a stalled Horizon lookup falls through to the
+ * warning path instead of blocking demo work.
+ */
+const BALANCE_DIAGNOSTIC_TIMEOUT_MS = 5_000
+
+/**
+ * Runs the optional balance diagnostic with a local deadline. A nonresolving
+ * `loadAccount` mock must resolve to `null` (warning path) within the bound.
+ */
+async function loadBalanceDiagnostic(
+  loadAccount: (address: string) => Promise<unknown>,
+  address: string,
+  timeoutMs = BALANCE_DIAGNOSTIC_TIMEOUT_MS,
+): Promise<unknown | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      loadAccount(address),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 // ── Test Suite ────────────────────────────────────────────────────────────────
 
 async function runTests(): Promise<void> {
@@ -219,15 +253,6 @@ async function runTests(): Promise<void> {
       }
       log(
         'mpp-session',
-        'SKIP: Provider B unavailable (connection refused). Ensure Provider B is running.',
-      )
-      return
-    }
-    throw err
-  }
+     
 
-  assert(session, 'session handle should exist')
-  assert(session.channelId, 'session should have channelId')
-  // The channel is pre-deployed, so the client issues no open transaction and
-  // openTxHash is null — it must NOT be the contract address (channelId).
-  assert(session.openTxHash === null,
+/* … truncated 435 chars — edit only what you need near the top … */
