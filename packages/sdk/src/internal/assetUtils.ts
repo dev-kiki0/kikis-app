@@ -127,6 +127,16 @@ function isSacContractAddress(value: string): boolean {
 /**
  * Selects a single asset for payment, given a mode and optional endpoint.
  * Returns the first eligible asset, or throws if none are available.
+ *
+ * Manifest asset array order is the provider's preference: when more than one
+ * asset matches the mode and endpoint, `selectAsset` returns `eligible[0]`,
+ * so the first matching entry in `manifest.assets[]` wins. Reordering the
+ * array changes the default selection.
+ *
+ * Tie example — two assets both eligible for `mode: 'test'`:
+ *
+ *   assets: [A, B]  ->  selectAsset(...) returns A
+ *   assets: [B, A]  ->  selectAsset(...) returns B
  */
 export function selectAsset(
   manifest: KikisAppManifest,
