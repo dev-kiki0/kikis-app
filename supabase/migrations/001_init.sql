@@ -28,7 +28,22 @@ CREATE TABLE sessions (
   settlement_tx_hash TEXT,
   open_tx_hash     TEXT,
   voucher_count    INTEGER       NOT NULL DEFAULT 0
+    CONSTRAINT sessions_voucher_count_nonnegative CHECK (voucher_count >= 0)
 );
+
+-- NOTE: If applying this constraint to an existing database that may already
+-- contain rows with a negative voucher_count, first inspect and repair them
+-- before adding the constraint, e.g.:
+--   SELECT id, channel_id, voucher_count FROM sessions WHERE voucher_count < 0;
+--   UPDATE sessions SET voucher_count = 0 WHERE voucher_count < 0;
+--   ALTER TABLE sessions
+--     ADD CONSTRAINT sessions_voucher_count_nonnegative
+--     CHECK (voucher_count >= 0);
+-- Verification (disposable local DB, rolled back):
+--   BEGIN;
+--     INSERT INTO sessions (channel_id, payee, payer, channel_contract, voucher_count)
+--     VALUES ('neg-test', 'p', 'q', 'c', -1);
+--   ROLLBACK;  -- expected: ERROR violates check constraint
 
 -- Monotonic enforcement at DB level.
 -- The application MUST only call UPDATE sessions SET cumulative_amount = $new ...
