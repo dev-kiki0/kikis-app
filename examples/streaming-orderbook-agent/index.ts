@@ -64,9 +64,16 @@ function summarizeOrderbook(update: unknown) {
   const spread = bestAsk - bestBid
   const mid = (bestAsk + bestBid) / 2
 
+  // Distinguish a provider-supplied feed timestamp from a locally synthesized
+  // observation time so readers can judge the feed's freshness.
+  const providerTimestamp = payload?.timestamp
+  const hasProviderTimestamp =
+    typeof providerTimestamp === 'string' && providerTimestamp.trim() !== ''
+
   return {
     pair: payload?.pair ?? 'unknown',
-    timestamp: payload?.timestamp ?? new Date().toISOString(),
+    timestamp: hasProviderTimestamp ? providerTimestamp : new Date().toISOString(),
+    timestampSource: hasProviderTimestamp ? 'provider' : 'local-observation',
     bestBid,
     bestAsk,
     spread,
@@ -75,10 +82,13 @@ function summarizeOrderbook(update: unknown) {
 }
 
 function printStats(index: number, stats: NonNullable<ReturnType<typeof summarizeOrderbook>>): void {
+  const timestampLabel =
+    stats.timestampSource === 'provider' ? stats.timestamp : `${stats.timestamp} (local observation)`
+
   console.log(
     [
       `#${String(index).padStart(3, '0')}`,
-      stats.timestamp,
+      timestampLabel,
       stats.pair,
       `bestBid=${stats.bestBid.toFixed(7)}`,
       `bestAsk=${stats.bestAsk.toFixed(7)}`,
