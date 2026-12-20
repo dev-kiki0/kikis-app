@@ -30,7 +30,20 @@ import { KikisAppClient, FileSpendStore, KikisAppPolicyRejectedError } from '@ki
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const STELLAR_NETWORK = (process.env['STELLAR_NETWORK'] ?? 'testnet') as 'testnet' | 'mainnet'
+const SUPPORTED_NETWORKS = ['testnet', 'mainnet'] as const
+type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number]
+
+function resolveNetwork(raw: string | undefined): SupportedNetwork {
+  const value = raw ?? 'testnet'
+  if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+    throw new Error(
+      `Invalid STELLAR_NETWORK "${value}". Supported networks: ${SUPPORTED_NETWORKS.join(', ')}.`,
+    )
+  }
+  return value as SupportedNetwork
+}
+
+const STELLAR_NETWORK = resolveNetwork(process.env['STELLAR_NETWORK'])
 const AGENT_SECRET = process.env['AGENT_SECRET'] ?? ''
 const PROVIDER_A_URL = (process.env['PROVIDER_A_URL'] ?? 'http://localhost:3001').replace(/\/$/, '')
 const PROVIDER_B_URL = (process.env['PROVIDER_B_URL'] ?? 'http://localhost:3002').replace(/\/$/, '')
@@ -217,22 +230,4 @@ async function runTests(): Promise<void> {
   assert(session.channelId, 'session should have channelId')
   // The channel is pre-deployed, so the client issues no open transaction and
   // openTxHash is null — it must NOT be the contract address (channelId).
-  assert(session.openTxHash === null, 'session openTxHash should be null for a pre-deployed channel')
-  assert(session.openTxHash !== session.channelId, 'openTxHash must not be the contract address')
-  log('mpp-session', `✓ Channel opened: ${session.channelId}`)
-  log('mpp-session', `✓ openTxHash=${session.openTxHash ?? 'null (pre-deployed channel)'}`)
-
-  // Consume vouchers from stream
-  let voucherCount = 0
-  let lastError: Error | null = null
-
-  try {
-    for await (const item of session.stream()) {
-      voucherCount++
-
-      // Validate each item is an object (SSE event)
-      assert(item, `voucher ${voucherCount} should not be null`)
-
-      if (voucherCount % 10 === 0)
-
-/* … truncated 2824 chars — edit only what you need near the top … */
+  assert(session.openTxHash === null,

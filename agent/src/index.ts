@@ -26,7 +26,21 @@ import { USDC_ISSUERS } from '@kikis-app/kikis-app/internal/usdc'
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const STELLAR_NETWORK = (process.env['STELLAR_NETWORK'] ?? 'testnet') as 'testnet' | 'mainnet'
+const SUPPORTED_NETWORKS = ['testnet', 'mainnet'] as const
+type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number]
+
+function resolveNetwork(raw: string | undefined): SupportedNetwork {
+  const value = raw ?? 'testnet'
+  if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+    console.error(
+      `FATAL: Unsupported STELLAR_NETWORK "${value}". Supported values: ${SUPPORTED_NETWORKS.join(', ')}.`,
+    )
+    process.exit(1)
+  }
+  return value as SupportedNetwork
+}
+
+const STELLAR_NETWORK = resolveNetwork(process.env['STELLAR_NETWORK'])
 const AGENT_SECRET = process.env['AGENT_SECRET'] ?? ''
 const PROVIDER_A_URL = (process.env['PROVIDER_A_URL'] ?? 'http://localhost:3001').replace(/\/$/, '')
 const PROVIDER_B_URL = (process.env['PROVIDER_B_URL'] ?? 'http://localhost:3002').replace(/\/$/, '')
@@ -215,18 +229,6 @@ async function main(): Promise<void> {
 
   // ── Step 2: x402 discrete query ───────────────────────────────────────────
 
-  log('x402', 'Querying price endpoint with forced x402 mode...')
-  const x402Result = await client.pay(`${PROVIDER_A_URL}/price`, { forceMode: 'x402' })
+  log('x402', 'Qu
 
-  if (!x402Result.txHash) {
-    throw new Error(`x402 payment returned null txHash — settlement did not complete`)
-  }
-
-  txHashes.x402 = x402Result.txHash
-  log('x402', `mode=${x402Result.mode} txHash=${x402Result.txHash} amount=${x402Result.amount}`)
-  log('x402', `price=${JSON.stringify((x402Result.data as { price?: string })?.price)}`)
-  log('x402', `explorer: ${explorerLink(x402Result.txHash)}`)
-
-
-
-/* … truncated 2098 chars — edit only what you need near the top … */
+/* … truncated 615 chars — edit only what you need near the top … */
