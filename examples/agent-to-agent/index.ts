@@ -175,7 +175,7 @@ async function main(): Promise<void> {
         await new Promise((r) => setTimeout(r, 50))
     }
 
-    const specialistUrl = `${SPECIALIST_URL}/summarise`
+    const specialistUrl = `${SPECIALIST_URL.replace(/\/+$/, '')}/summarise`
 
     const orchestrator = new KikisAppClient({
         wallet: ORCHESTRATOR_SECRET,
@@ -196,32 +196,5 @@ async function main(): Promise<void> {
 
         // Pay the specialist using x402. The orchestrator handles the full
         // 402 → sign → retry cycle automatically.
-        const result = await orchestrator.pay(specialistUrl, {
-            forceMode: 'x402',
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: chunk }),
-        })
-        const data = result.data as { summary?: string; chars?: number }
 
-        console.log(`     ${data.summary}`)
-        console.log(`     txHash=${result.txHash ?? 'n/a'}  paid=${result.amount} USDC\n`)
-
-        summaries.push(data.summary ?? '')
-        totalPaidStroops += parseUsdcToStroops(result.amount)
-    }
-
-    console.log('--- Aggregated summaries ---')
-    summaries.forEach((s, i) => console.log(`  ${i + 1}. ${s}`))
-    console.log(`\n[orchestrator] total paid to specialist: ${formatStroopsAsUsdc(totalPaidStroops)} USDC`)
-    console.log('[done] agent-to-agent task complete')
-
-    if (server) {
-        server.close()
-    }
-}
-
-main().catch((err) => {
-    console.error('[fatal]', err)
-    process.exit(1)
-})
+/* … truncated 976 chars — edit only what you need near the top … */
