@@ -29,9 +29,11 @@ LEFT JOIN LATERAL (
   WHERE status = 'closed'
     AND settlement_tx_hash IS NOT NULL
     AND network = agg.network
-  ORDER BY updated_at DESC
+  -- Deterministic tie-breaker: when two settled sessions share the same
+  -- updated_at, the one with the greatest id is treated as the most recent.
+  ORDER BY updated_at DESC, id DESC
   LIMIT 1
 ) latest ON true;
 
 COMMENT ON VIEW public_dashboard_stats IS
-  'Per-network dashboard aggregation. One row per network; totals are isolated by network. Includes the most recent settlement hash and timestamp for each network.';
+  'Per-network dashboard aggregation. One row per network; totals are isolated by network. Includes the most recent settlement hash and timestamp for each network. Ties on updated_at are broken by id DESC (highest id wins).';
