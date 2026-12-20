@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createNulthSigner, createScopedPaymentSigner } from '../signer';
+import { createNulthSigner, createScopedPaymentSigner, paymentContextFromManifest } from '../signer';
 import type { NulthSignerConfig, PaymentContext } from '../types';
 
 function makeConfig(overrides: Partial<NulthSignerConfig> = {}): NulthSignerConfig {
@@ -88,5 +88,32 @@ describe('createScopedPaymentSigner', () => {
     const entry = await signer.signAuthEntry();
 
     expect(entry.paymentContext).toEqual(ctx);
+  });
+});
+
+describe('paymentContextFromManifest pricing assumptions', () => {
+  // Documents the manifest subset consumed by paymentContextFromManifest:
+  // - root `asset_contract` (USDC contract address)
+  // - a single mode entry selected by mode id
+  // - optional payee override on the mode entry
+  // Pricing amounts are decimal USDC values (6 decimal places) and are
+  // converted to stroops via usdcToStroops (1 USDC = 10_000_000 stroops).
+  const manifest = {
+    asset_contract: '0x' + 'aa'.repeat(32),
+    modes: {
+      standard: {
+        pricing: { amount: '12.5' },
+        payee: '0x' + 'bb'.repeat(32),
+      },
+    },
+  };
+
+  it('parses decimal USDC pricing into stroops and honors the payee override', () => {
+    const ctx = paymentContextFromManifest(manifest as never, 'standard');
+
+    // 12.5 USDC at 6 decimals -> 12_500_000 stroops.
+    expect(ctx.amount).toBe(12_500_000n);
+    // Payee override on the mode entry takes precedence over the root contract.
+    expect(ctx.payeeHash).toBe('0x' + 'bb'.repeat(32));
   });
 });
