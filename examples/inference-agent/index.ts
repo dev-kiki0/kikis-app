@@ -11,6 +11,13 @@
  *      the pull-payment, and returns the model response.
  *   4. Each charge settles on-chain independently — no channel required.
  *
+ * Mock payee lifetime:
+ *   The mock provider generates a fresh random keypair on every launch, so its
+ *   payee address and manifest identity change on each restart. Two runs will
+ *   therefore show different payees and manifest identities; do not assume a
+ *   stable account across restarts. To use a stable payee, run against a live
+ *   provider instead (see below).
+ *
  * Run against a live provider by setting:
  *   INFERENCE_PROVIDER_URL=https://your-inference-endpoint.example.com
  *   START_MOCK_PROVIDER=false
@@ -35,6 +42,8 @@ const MOCK_PORT = 3100
 
 // Mock provider keypair — generated fresh each run, no secret hardcoded.
 // Provider and client share this keypair within the same process.
+// Because it is random per launch, the mock payee and manifest identity change
+// on every restart; repeated runs do not reuse one stable account.
 const MOCK_PROVIDER_KEYPAIR = Keypair.random()
 const MOCK_PROVIDER_SECRET = MOCK_PROVIDER_KEYPAIR.secret()
 
@@ -142,6 +151,7 @@ async function main(): Promise<void> {
         const app = buildMockServer()
         server = serve({ fetch: app.fetch, port: MOCK_PORT })
         console.log(`[mock-provider] listening on http://localhost:${MOCK_PORT}`)
+        console.log(`[mock-provider] payee=${MANIFEST.payee} (fresh per launch; changes on restart)`)
         // Give the server a tick to bind before the client connects.
         await new Promise((r) => setTimeout(r, 50))
     }

@@ -45,6 +45,8 @@ Sends prompts to a mock inference provider and pays per request using the **MPP 
    STELLAR_NETWORK=testnet
    ```
 
+> **Note on the mock payee's lifetime:** when `START_MOCK_PROVIDER=true`, the example generates a fresh random keypair for the mock provider on every process start (`Keypair.random()` in `index.ts`). That means the mock payee's account and the manifest identity it advertises change on each restart — two launches will not share the same payee address or manifest. If you need a stable payee across runs (for example, to inspect balances or reuse a manifest), set `START_MOCK_PROVIDER=false` and point `INFERENCE_PROVIDER_URL` at a provider with a persistent identity.
+
 ## Run
 
 ```bash
