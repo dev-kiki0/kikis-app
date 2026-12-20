@@ -47,6 +47,34 @@ if (!USDC_CONTRACT) {
 }
 
 // ---------------------------------------------------------------------------
+// Exact decimal helpers
+// ---------------------------------------------------------------------------
+
+// USDC on Stellar has 7 decimal places (stroops). Accumulate paid amounts as
+// integer stroops so decimal totals never suffer floating-point rounding.
+const USDC_DECIMALS = 7
+const STROOPS_PER_USDC = 10n ** BigInt(USDC_DECIMALS)
+
+function parseUsdcToStroops(amount: string): bigint {
+    const trimmed = amount.trim()
+    if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+        throw new Error(`Invalid USDC amount: ${amount}`)
+    }
+    const [whole, fraction = ''] = trimmed.split('.')
+    if (fraction.length > USDC_DECIMALS) {
+        throw new Error(`USDC amount has more than ${USDC_DECIMALS} decimals: ${amount}`)
+    }
+    const paddedFraction = fraction.padEnd(USDC_DECIMALS, '0')
+    return BigInt(whole!) * STROOPS_PER_USDC + BigInt(paddedFraction)
+}
+
+function formatStroopsAsUsdc(stroops: bigint): string {
+    const whole = stroops / STROOPS_PER_USDC
+    const fraction = (stroops % STROOPS_PER_USDC).toString().padStart(USDC_DECIMALS, '0')
+    return `${whole}.${fraction}`
+}
+
+// ---------------------------------------------------------------------------
 // Specialist sub-agent server
 // ---------------------------------------------------------------------------
 
@@ -160,7 +188,7 @@ async function main(): Promise<void> {
     console.log(`[orchestrator] summarising ${DOCUMENT_CHUNKS.length} document chunks\n`)
 
     const summaries: string[] = []
-    let totalPaid = 0
+    let totalPaidStroops = 0n
 
     for (let i = 0; i < DOCUMENT_CHUNKS.length; i++) {
         const chunk = DOCUMENT_CHUNKS[i]!
@@ -180,12 +208,12 @@ async function main(): Promise<void> {
         console.log(`     txHash=${result.txHash ?? 'n/a'}  paid=${result.amount} USDC\n`)
 
         summaries.push(data.summary ?? '')
-        totalPaid += parseFloat(result.amount)
+        totalPaidStroops += parseUsdcToStroops(result.amount)
     }
 
     console.log('--- Aggregated summaries ---')
     summaries.forEach((s, i) => console.log(`  ${i + 1}. ${s}`))
-    console.log(`\n[orchestrator] total paid to specialist: ${totalPaid.toFixed(4)} USDC`)
+    console.log(`\n[orchestrator] total paid to specialist: ${formatStroopsAsUsdc(totalPaidStroops)} USDC`)
     console.log('[done] agent-to-agent task complete')
 
     if (server) {
