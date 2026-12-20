@@ -186,12 +186,19 @@ export function createPolicyState(input: {
 }): import('./types.js').NulthPolicyState {
   const dailyCapStroops = usdcToStroops(input.dailyCapUsdc)
   const witnessSecret = input.witnessSecret
+  const ledgerSequence = input.ledgerSequence ?? 0
+  if (!Number.isInteger(ledgerSequence) || ledgerSequence < 0) {
+    throw new NulthConfigurationError(
+      `Invalid ledgerSequence: expected a non-negative integer, received ${String(input.ledgerSequence)}`,
+      { code: 'INVALID_LEDGER_SEQUENCE' },
+    )
+  }
   return {
     dailyCapStroops,
     allowlistCommitment: commitAllowlist(input.allowedPayees, witnessSecret),
     allowedPayees: input.allowedPayees,
     dailySpendStroops: 0n,
-    dayBucket: dayBucket(input.ledgerSequence ?? 0),
+    dayBucket: dayBucket(ledgerSequence),
     witnessSecret,
     ...(input.expiryLedger !== undefined ? { expiryLedger: input.expiryLedger } : {}),
   }

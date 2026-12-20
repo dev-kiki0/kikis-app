@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createNulthSigner, createScopedPaymentSigner, paymentContextFromManifest } from '../signer';
+import { createNulthSigner, createScopedPaymentSigner, paymentContextFromManifest, createPolicyState } from '../signer';
 import type { NulthSignerConfig, PaymentContext } from '../types';
 
 function makeConfig(overrides: Partial<NulthSignerConfig> = {}): NulthSignerConfig {
@@ -120,6 +120,26 @@ describe('paymentContextFromManifest pricing assumptions', () => {
   it('throws a typed configuration error including the missing mode when pricing is absent', () => {
     expect(() => paymentContextFromManifest(manifest as never, 'premium')).toThrow(
       /premium/,
+    );
+  });
+});
+
+describe('createPolicyState ledger bucket validation', () => {
+  it('accepts a valid day-bucket boundary ledger sequence', () => {
+    const state = createPolicyState({ ledgerSequence: 17280 });
+
+    expect(state.dayBucket).toBe(1);
+  });
+
+  it('rejects a fractional ledger sequence', () => {
+    expect(() => createPolicyState({ ledgerSequence: 17280.5 })).toThrow(
+      /ledgerSequence/i,
+    );
+  });
+
+  it('rejects a negative ledger sequence', () => {
+    expect(() => createPolicyState({ ledgerSequence: -1 })).toThrow(
+      /ledgerSequence/i,
     );
   });
 });
