@@ -78,3 +78,34 @@ When running the full demo, set `COMMITMENT_SECRET` to a key whose corresponding
 ```bash
 pnpm --filter agent dev
 ```
+
+
+## Manual session recovery
+
+`recover-sessions` is a one-shot maintenance command for settling orphaned
+streaming sessions. Run it only after stopping the normal agent runner:
+
+```bash
+SUPABASE_URL=https://<project>.supabase.co \
+SUPABASE_SERVICE_KEY=<service-role-key> \
+STELLAR_NETWORK=testnet \
+pnpm --filter agent recover-sessions
+```
+
+Required settings:
+- `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` — mandatory. The command exits with
+  a fatal error if either is missing.
+- `STELLAR_NETWORK` — optional; defaults to the script's resolved network and
+  must be a supported recovery network.
+
+The summary printed at the end has these counters:
+
+| Counter | Meaning |
+|---|---|
+| `Orphaned sessions found` | Candidate sessions with no live owner |
+| `Successfully recovered` | Sessions settled on-chain |
+| `Skipped (incomplete data)` | Candidates missing data needed to settle |
+| `Failed` | Settlements that errored; per-channel reasons are listed below the summary |
+
+A non-zero `Failed` count makes the command exit with errors even when other
+sessions recovered, so check the printed reasons before retrying.
