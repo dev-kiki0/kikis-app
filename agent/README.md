@@ -29,6 +29,16 @@ During a run, the demo emits only the settlement transaction for the streaming s
 - `openTxHash: null` — the channel was provisioned before the agent ran; no open transaction is broadcast by the demo.
 - `closeTxHash` — the on-chain `close`/settle transaction emitted by the demo session.
 
+## Stress Harness Concurrency
+
+The stress harness (`agent/src/stress.ts`) runs multiple probe agents concurrently, but **concurrency applies only to unpaid probes**. Paid requests and session operations are executed sequentially through a single SDK client.
+
+- **Unpaid probes**: `CONCURRENT_AGENTS` probe agents run in parallel (`Array.from({ length: CONCURRENT_AGENTS }, () => probeAgent())`). These probes do not spend funds.
+- **Paid requests**: Executed one at a time, in order, using the single shared SDK client.
+- **Session operations**: Also sequential on that same single client.
+
+So a run with multiple probe agents still produces the same count and order of paid calls as a single-client flow — the extra concurrency only increases the number of unpaid probes, not the number or ordering of paid requests.
+
 ## Environment Variables
 
 | Variable | Default | Description |

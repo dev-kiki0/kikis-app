@@ -5,9 +5,14 @@
  *
  *   probe        — always. Unauthenticated GETs against both deployed providers:
  *                  the signed manifest, and an unpaid request to each paid route.
+ *                  This is the only phase that runs concurrently: CONCURRENT_AGENTS
+ *                  probe agents fire in parallel, each issuing the unpaid probes.
  *   paid         — when AGENT_SECRET is set. Real x402 and mpp-charge payments.
+ *                  Runs sequentially with a single SDK client — one paid call at
+ *                  a time, in a fixed order (all x402, then all mpp-charge).
  *   paid+session — when AGENT_SECRET and COMMITMENT_SECRET are both set. Opens a
  *                  real mpp-session against provider-b, streams vouchers, closes.
+ *                  Also sequential on the same single SDK client.
  *
  * Every sample's `ok` comes from an HTTP status or an SDK result — nothing is
  * simulated. The report is written to docs/STRESS_TEST.md and the raw samples to
@@ -227,193 +232,6 @@ async function runSession(client: KikisAppClient): Promise<Sample[]> {
   }
 
   if (!session) return out
-  const open = session
+  const open = sess
 
-  let vouchers = 0
-  let last = t()
-  try {
-    for await (const _item of open.stream()) {
-      const now = t()
-      out.push(sample('session-voucher', now - last, true))
-      last = now
-      if (++vouchers >= PAYMENTS_PER_SESSION) break
-    }
-  } catch (err) {
-    out.push(sample('session-voucher', t() - last, false, errorName(err)))
-  } finally {
-    const tClose = t()
-    try {
-      const close = await open.close()
-      const closed = close.closeTxHash != null
-      out.push(sample('session-close', t() - tClose, closed, closed ? undefined : 'NullTxHash'))
-    } catch (err) {
-      out.push(sample('session-close', t() - tClose, false, errorName(err)))
-    }
-  }
-
-  return out
-}
-
-// ── Main ─────────────────────────────────────────────────────────────────────
-async function main(): Promise<void> {
-  const healthB = await getHealth(PROVIDER_B_URL)
-  const healthA = await getHealth(PROVIDER_A_URL)
-  const network = healthB.network ?? STELLAR_NETWORK
-
-  const paidEnabled = AGENT_SECRET !== ''
-  const sessionEnabled = paidEnabled && COMMITMENT_SECRET !== ''
-  const mode = sessionEnabled ? 'paid+session' : paidEnabled ? 'paid' : 'probe'
-
-  log(`\nKikisApp stress test — mode=${mode}, agents=${CONCURRENT_AGENTS}\n`)
-
-  const notRun: Array<{ phase: Phase; reason: string }> = []
-  const all: Sample[] = []
-
-  const wall0 = t()
-
-  const settled = await Promise.allSettled(
-    Array.from({ length: CONCURRENT_AGENTS }, () => probeAgent()),
-  )
-  for (const r of settled) {
-    if (r.status === 'fulfilled') all.push(...r.value)
-    else all.push(sample('manifest-get', 0, false, errorName(r.reason)))
-  }
-
-  if (paidEnabled) {
-    const client = new KikisAppClient({
-      wallet: Keypair.fromSecret(AGENT_SECRET),
-      network: STELLAR_NETWORK,
-      commitmentSecret: COMMITMENT_SECRET || undefined,
-    })
-    all.push(...(await runPaid(client)))
-    if (sessionEnabled) {
-      all.push(...(await runSession(client)))
-    } else {
-      const reason = 'COMMITMENT_SECRET not set'
-      notRun.push(
-        { phase: 'session-open', reason },
-        { phase: 'session-voucher', reason },
-        { phase: 'session-close', reason },
-      )
-    }
-  } else {
-    const paidReason = 'AGENT_SECRET not set'
-    notRun.push(
-      { phase: 'x402-paid', reason: paidReason },
-      { phase: 'mpp-charge-paid', reason: paidReason },
-    )
-    const sessionReason = 'AGENT_SECRET and COMMITMENT_SECRET not set'
-    notRun.push(
-      { phase: 'session-open', reason: sessionReason },
-      { phase: 'session-voucher', reason: sessionReason },
-      { phase: 'session-close', reason: sessionReason },
-    )
-  }
-
-  const wallMs = t() - wall0
-
-  // Any enabled phase that produced no samples (e.g. openSession failed before
-  // the stream) is reported as not run, so the report never implies coverage.
-  for (const phase of ALL_PHASES) {
-    if (all.some((s) => s.phase === phase)) continue
-    if (notRun.some((n) => n.phase === phase)) continue
-    notRun.push({ phase, reason: 'no samples recorded' })
-  }
-
-  const ranPhases = ALL_PHASES.filter((p) => all.some((s) => s.phase === p))
-  const table = ranPhases.map((p) => stats(all, p))
-
-  // Console table
-  log('Phase            n     ok%   p50   p95   p99   min   max')
-  log('-'.repeat(60))
-  for (const r of table) {
-    log(
-      `${r.phase.padEnd(16)} ${String(r.n).padStart(4)}  ${String(r.successPct).padStart(4)}%  ${String(r.p50).padStart(4)}  ${String(r.p95).padStart(4)}  ${String(r.p99).padStart(4)}  ${String(r.min).padStart(4)}  ${String(r.max).padStart(4)}`,
-    )
-  }
-  for (const n of notRun) {
-    log(`${n.phase.padEnd(16)} not run — ${n.reason}`)
-  }
-  log(`\nTotal time: ${(wallMs / 1000).toFixed(2)}s\n`)
-
-  const runAt = new Date().toISOString()
-  const rows = table
-    .map(
-      (r) =>
-        `| ${r.phase} | ${r.n} | ${r.successPct}% | ${r.p50} | ${r.p95} | ${r.p99} | ${r.min} | ${r.max} |`,
-    )
-    .join('\n')
-
-  const callsPerPhase = `x402-paid=${PAYMENTS_PER_SESSION}, mpp-charge-paid=${PAYMENTS_PER_SESSION}, session-voucher=${PAYMENTS_PER_SESSION}`
-  const notRunLines = notRun.length
-    ? notRun.map((n) => `- \`${n.phase}\` — ${n.reason}`).join('\n')
-    : '_Every phase ran._'
-  const healthLine = (h: { status: number; network?: string }) =>
-    `HTTP ${h.status}${h.network ? ` (network: ${h.network})` : ''}`
-
-  const md = `# KikisApp Stress Test (${network})
-
-## Run
-
-| | |
-|---|---|
-| runAt | ${runAt} |
-| Mode | ${mode} |
-| Agents | ${CONCURRENT_AGENTS} |
-| Calls per phase | ${callsPerPhase} |
-| Provider A | \`${PROVIDER_A_URL}\` |
-| Provider B | \`${PROVIDER_B_URL}\` |
-| Health A | ${healthLine(healthA)} |
-| Health B | ${healthLine(healthB)} |
-| Wall-clock | ${(wallMs / 1000).toFixed(2)}s |
-
-## Results (ms)
-
-| Phase | n | ok% | p50 | p95 | p99 | min | max |
-|---|---|---|---|---|---|---|---|
-${rows}
-
-## Not run
-
-${notRunLines}
-
-_Generated by \`agent/src/stress.ts\`_
-`
-
-  fs.mkdirSync(RESULTS_DIR, { recursive: true })
-  fs.writeFileSync(path.join(DOCS_DIR, 'STRESS_TEST.md'), sanitizeSecrets(md))
-  log('docs/STRESS_TEST.md written')
-
-  const results = JSON.stringify(
-    {
-      runAt,
-      wallMs,
-      mode,
-      network,
-      agents: CONCURRENT_AGENTS,
-      callsPerPhase,
-      providers: { a: PROVIDER_A_URL, b: PROVIDER_B_URL },
-      table,
-      raw: all,
-      notRun,
-    },
-    null,
-    2,
-  )
-  fs.writeFileSync(
-    path.join(RESULTS_DIR, 'latest.json'),
-    sanitizeSecrets(results),
-  )
-  log('docs/stress-results/latest.json written\n')
-
-  const failed = all.filter((s) => !s.ok)
-  if (failed.length > 0) {
-    logError(`✘ ${failed.length} failed sample(s) across ${ranPhases.length} phase(s)`)
-    process.exit(1)
-  }
-}
-
-main().catch((e) => {
-  logError(e)
-  process.exit(1)
-})
+/* … truncated 5732 chars — edit only what you need near the top … */
