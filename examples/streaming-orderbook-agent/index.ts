@@ -156,24 +156,32 @@ async function main(): Promise<void> {
   console.log(`[session] open tx hash: ${session.openTxHash ?? 'n/a (pre-deployed channel)'}`)
   console.log(`[stream] consuming ${TARGET_UPDATES} orderbook updates\n`)
 
-  let count = 0
+  // Track paid stream items separately from usable quotes so malformed updates
+  // still count toward the stream bound without inflating the quote total.
+  let paidItems = 0
+  let usableQuotes = 0
 
   // Each iteration asks the SDK to send the next monotonic voucher, then yields
   // the provider's orderbook payload after the voucher is accepted.
   for await (const update of session.stream()) {
     const stats = summarizeOrderbook(update)
-    count += 1
+    paidItems += 1
 
     if (stats) {
-      printStats(count, stats)
+      usableQuotes += 1
+      printStats(usableQuotes, stats)
     } else {
-      console.log(`#${String(count).padStart(3, '0')} | skipped malformed orderbook update`)
+      console.log(`#${String(paidItems).padStart(3, '0')} | skipped malformed orderbook update`)
     }
 
-    if (count >= TARGET_UPDATES) break
+    if (paidItems >= TARGET_UPDATES) break
   }
 
-  await closeSession(`received ${count} updates`)
+  console.log(
+    `[stream] paid items: ${paidItems} | usable quotes: ${usableQuotes}`,
+  )
+
+  await closeSession(`received ${paidItems} paid items (${usableQuotes} usable quotes)`)
 }
 
 main().catch(async (error) => {
