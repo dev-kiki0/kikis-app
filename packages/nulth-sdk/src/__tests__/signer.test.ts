@@ -116,4 +116,10 @@ describe('paymentContextFromManifest pricing assumptions', () => {
     // Payee override on the mode entry takes precedence over the root contract.
     expect(ctx.payeeHash).toBe('0x' + 'bb'.repeat(32));
   });
+
+  it('throws a typed configuration error including the missing mode when pricing is absent', () => {
+    expect(() => paymentContextFromManifest(manifest as never, 'premium')).toThrow(
+      /premium/,
+    );
+  });
 });

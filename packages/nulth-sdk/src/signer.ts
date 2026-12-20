@@ -31,6 +31,22 @@ export interface NulthSignerConfig extends NulthClientConfig {
 }
 
 /**
+ * Typed configuration error thrown when a Nulth manifest or signer config is
+ * missing required pricing/context data.
+ */
+export class NulthConfigurationError extends Error {
+  readonly code: string
+  readonly mode?: string
+
+  constructor(message: string, options: { code?: string; mode?: string } = {}) {
+    super(message)
+    this.name = 'NulthConfigurationError'
+    this.code = options.code ?? 'NULTH_CONFIGURATION_ERROR'
+    this.mode = options.mode
+  }
+}
+
+/**
  * Create an x402-compatible signer that pays from a Nulth ZK account.
  * Proofs are built off-chain; allowlist and cap never leave the agent.
  *
@@ -147,7 +163,10 @@ export function paymentContextFromManifest(
 ): Omit<PaymentAuthContext, 'authEntry'> {
   const pricing = manifest.pricing[mode]
   if (!pricing) {
-    throw new Error(`manifest.pricing.${mode} missing`)
+    throw new NulthConfigurationError(`manifest.pricing.${mode} missing`, {
+      code: 'MISSING_PRICING_MODE',
+      mode,
+    })
   }
   return {
     payee: pricing.payee ?? manifest.payee,
