@@ -73,6 +73,31 @@ When running the full demo, set `COMMITMENT_SECRET` to a key whose corresponding
 > })
 > ```
 
+## Daily Allowance Reset: Ledger Buckets vs. UTC Midnight
+
+There are two independently measured daily allowances, and they do **not** reset at the same moment:
+
+- **Vault allowance (on-chain)** — `get_daily_spend` in `contracts/agent-vault/src/lib.rs` divides the ledger sequence into fixed buckets. The vault's daily spend allowance resets when the ledger sequence crosses into the next bucket, i.e. at a **ledger boundary**, not at wall-clock time.
+- **Agent local cap (off-chain)** — the local spend store keys usage by ISO date, so the agent's daily cap resets at **UTC midnight** (`00:00:00Z`).
+
+Because ledger close times drift relative to wall-clock time, the two resets can occur in either order. This creates a mismatch window in which one allowance has reset while the other has not:
+
+- **Ledger boundary first**: the vault bucket rolls over before UTC midnight, so the vault allows new spend while the agent's local cap is still exhausted for the current UTC date.
+- **UTC midnight first**: the agent's local cap resets at `00:00:00Z` while the vault is still in the previous ledger bucket, so the vault may still reject spend until the next ledger boundary.
+
+Example (illustrative):
+
+```
+Ledger bucket N covers ledgers 1000–1999; bucket N+1 starts at ledger 2000.
+
+- 23:58:00Z  ledger 1998  -> vault bucket N,   agent date 2026-01-01
+- 00:01:00Z  ledger 2001  -> vault bucket N+1, agent date 2026-01-02
+  (both reset here; but if ledger 2000 closed at 23:59:30Z, the vault
+   resets ~30s before UTC midnight, leaving a mismatch window)
+```
+
+Operators should treat the two allowances as separate limits: the vault enforces its bucket on-chain, while the agent enforces its UTC-day cap locally. Do not assume a single reset instant for both.
+
 ## Running the Agent
 
 ```bash
