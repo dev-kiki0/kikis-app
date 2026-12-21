@@ -159,4 +159,25 @@ https://stellar.expert/explorer/testnet/tx/[HASH]
 
 ### 9. Update AGENT_PROGRESS.md
 
-Copy all 4 hashes into `AGENT_PROGRESS.md` under a "T22/T23: completed" section.
+`AGENT_PROGRESS.md` is a local-only file (listed in `.gitignore`) — do not commit or track it. In a clean checkout it may not exist yet, so initialize it first:
+
+```bash
+# Create the local progress file if it doesn't exist yet
+touch AGENT_PROGRESS.md
+```
+
+Then record the run result under a `T22/T23: completed` section. Append the section (creating it on first run) with the 4 hashes from `agent/RUN_RESULTS.md`:
+
+```bash
+cat >> AGENT_PROGRESS.md <<'EOF'
+
+## T22/T23: completed
+
+x402_settlement_tx: [HASH-1]
+mpp_charge_tx:      [HASH-2]
+channel_open_tx:    [HASH-3]
+channel_close_tx:   [HASH-4]
+EOF
+```
+
+If the `T22/T23: completed` section already exists, edit it in place instead of appending a duplicate. Confirm the file stays untracked with `git status` (it should not appear as a change to commit).

@@ -85,7 +85,11 @@ const DEFAULT_PAYER = 'GAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCF6M'
 
 /** Format a scaled (×1e7) BigInt as a 7-decimal string — mirrors the real handler. */
 function format7(scaled: bigint): string {
-  return (Number(scaled) / 1e7).toFixed(7)
+  const negative = scaled < 0n
+  const abs = negative ? -scaled : scaled
+  const whole = abs / 10000000n
+  const frac = (abs % 10000000n).toString().padStart(7, '0')
+  return `${negative ? '-' : ''}${whole.toString()}.${frac}`
 }
 
 /** Parse a decimal string into a ×1e7-scaled BigInt. */
@@ -190,36 +194,6 @@ export async function runMockSettlement(
  *
  * const onSettled = vi.fn()
  * const app = express()
- * app.use('/price', createMockKikisAppMiddleware({ mode: 'x402', payment: 'auto-pass', onSettled }))
- * app.get('/price', (_req, res) => res.json({ price: '42' }))
- *
- * await request(app).get('/price').expect(200)
- * expect(onSettled).toHaveBeenCalledWith(
- *   expect.any(String),
- *   '0.001',
- *   'x402',
- *   expect.any(String), // payer
- * )
- * ```
- */
-export function createMockKikisAppMiddleware(opts: MockKikisAppOptions = {}): RequestHandler {
-  const payment = opts.payment ?? 'auto-pass'
-  const failStatus = opts.failStatus ?? 402
+ * app.use('/price', createMockKikis
 
-  return (req: Request, res: Response, next: NextFunction): void => {
-    if (payment === 'auto-fail') {
-      res.status(failStatus).json({
-        error: 'payment required',
-        detail: 'mock kikis-app middleware: payment=auto-fail',
-      })
-      return
-    }
-
-    void runMockSettlement(opts)
-      .then((record) => {
-        if (record) (req as Request & { 'kikis-app'?: MockSettlementRecord })['kikis-app'] = record
-        next()
-      })
-      .catch((err) => next(err))
-  }
-}
+/* … truncated 1002 chars — edit only what you need near the top … */
