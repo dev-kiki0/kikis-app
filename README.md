@@ -416,3 +416,6 @@ MIT
 
 <!-- handsoff-issue-233 -->
 - #233: [MPP Session] Enforce the Soroban Finality Deadline During an RPC Request
+
+<!-- handsoff-issue-448 -->
+- #448: [Docs] Describe issuer matching in the mainnet trustline checklist

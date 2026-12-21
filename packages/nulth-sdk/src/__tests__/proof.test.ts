@@ -12,6 +12,31 @@ describe('canonicalEncodeStrings', () => {
     ]);
   });
 
+  it('encodes multibyte items using UTF-8 byte lengths', () => {
+    const encoded = canonicalEncodeStrings(['é', 'a']);
+    // u32 count = 2, u32 len = 2 (UTF-8 bytes for 'é'), 0xc3 0xa9, u32 len = 1, 'a'
+    expect(Array.from(encoded)).toEqual([
+      0, 0, 0, 2,
+      0, 0, 0, 2, 0xc3, 0xa9,
+      0, 0, 0, 1, 0x61,
+    ]);
+
+    // Verify field boundaries decode back to the original values.
+    const view = Buffer.from(encoded);
+    const count = view.readUInt32BE(0);
+    expect(count).toBe(2);
+    let offset = 4;
+    const decoded: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const len = view.readUInt32BE(offset);
+      offset += 4;
+      decoded.push(view.subarray(offset, offset + len).toString('utf8'));
+      offset += len;
+    }
+    expect(decoded).toEqual(['é', 'a']);
+    expect(offset).toBe(view.length);
+  });
+
   it('distinguishes lists that would collide under comma joining', () => {
     const a = canonicalEncodeStrings(['a,b', 'c']);
     const b = canonicalEncodeStrings(['a', 'b,c']);

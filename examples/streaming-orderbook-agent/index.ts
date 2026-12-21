@@ -48,7 +48,20 @@ interface OrderbookPayload {
   asks?: OrderbookEntry[]
 }
 
-function summarizeOrderbook(update: unknown) {
+interface OrderbookSummary {
+  pair: string
+  timestamp: string
+  bestBid: number
+  bestAsk: number
+  spread: number
+  mid: number
+  // True when the best ask is below the best bid, i.e. the book is crossed.
+  // Crossed snapshots are reported (not skipped) so the negative spread is
+  // explained rather than emitted as an unexplained market data condition.
+  crossed: boolean
+}
+
+function summarizeOrderbook(update: unknown): OrderbookSummary | null {
   // Provider B returns top-of-book arrays as decimal strings. Convert only the
   // fields needed for the summary so malformed updates are easy to skip.
   const payload = update as OrderbookPayload | undefined
@@ -63,6 +76,7 @@ function summarizeOrderbook(update: unknown) {
 
   const spread = bestAsk - bestBid
   const mid = (bestAsk + bestBid) / 2
+  const crossed = bestAsk < bestBid
 
   // Distinguish a provider-supplied feed timestamp from a locally synthesized
   // observation time so readers can judge the feed's freshness.
@@ -78,24 +92,29 @@ function summarizeOrderbook(update: unknown) {
     bestAsk,
     spread,
     mid,
+    crossed,
   }
 }
 
-function printStats(index: number, stats: NonNullable<ReturnType<typeof summarizeOrderbook>>): void {
+function printStats(index: number, stats: OrderbookSummary): void {
   const timestampLabel =
     stats.timestampSource === 'provider' ? stats.timestamp : `${stats.timestamp} (local observation)`
 
-  console.log(
-    [
-      `#${String(index).padStart(3, '0')}`,
-      timestampLabel,
-      stats.pair,
-      `bestBid=${stats.bestBid.toFixed(7)}`,
-      `bestAsk=${stats.bestAsk.toFixed(7)}`,
-      `spread=${stats.spread.toFixed(7)}`,
-      `mid=${stats.mid.toFixed(7)}`,
-    ].join(' | '),
-  )
+  const fields = [
+    `#${String(index).padStart(3, '0')}`,
+    timestampLabel,
+    stats.pair,
+    `bestBid=${stats.bestBid.toFixed(7)}`,
+    `bestAsk=${stats.bestAsk.toFixed(7)}`,
+    `spread=${stats.spread.toFixed(7)}`,
+    `mid=${stats.mid.toFixed(7)}`,
+  ]
+
+  if (stats.crossed) {
+    fields.push('CROSSED (bestAsk < bestBid)')
+  }
+
+  console.log(fields.join(' | '))
 }
 
 function closeSession(reason: string): Promise<void> {

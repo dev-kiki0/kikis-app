@@ -26,7 +26,21 @@ import { USDC_ISSUERS } from '@kikis-app/kikis-app/internal/usdc'
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const STELLAR_NETWORK = (process.env['STELLAR_NETWORK'] ?? 'testnet') as 'testnet' | 'mainnet'
+const SUPPORTED_NETWORKS = ['testnet', 'mainnet'] as const
+type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number]
+
+function resolveNetwork(raw: string | undefined): SupportedNetwork {
+  const value = raw ?? 'testnet'
+  if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+    console.error(
+      `FATAL: Unsupported STELLAR_NETWORK "${value}". Supported values: ${SUPPORTED_NETWORKS.join(', ')}.`,
+    )
+    process.exit(1)
+  }
+  return value as SupportedNetwork
+}
+
+const STELLAR_NETWORK = resolveNetwork(process.env['STELLAR_NETWORK'])
 const AGENT_SECRET = process.env['AGENT_SECRET'] ?? ''
 const PROVIDER_A_URL = (process.env['PROVIDER_A_URL'] ?? 'http://localhost:3001').replace(/\/$/, '')
 const PROVIDER_B_URL = (process.env['PROVIDER_B_URL'] ?? 'http://localhost:3002').replace(/\/$/, '')
@@ -66,6 +80,10 @@ type CloseResult = Awaited<ReturnType<AgentSession['close']>>
 // ── Session registry & graceful shutdown ──────────────────────────────────────
 
 const SESSION_CLOSE_TIMEOUT_MS = 5_000
+
+// Upper bound on the optional startup balance diagnostic. If Horizon stalls,
+// startup proceeds to the existing warning path after this deadline.
+const BALANCE_LOOKUP_TIMEOUT_MS = 5_000
 
 const activeSessions = new Set<AgentSession>()
 let shuttingDown = false
@@ -180,7 +198,11 @@ async function main(): Promise<void> {
   let startingBalance = '0'
   let trustlineFound = false
   try {
-    const account = await horizonServer.loadAccount(agentAddress)
+    const account = await withTimeout(
+      horizonServer.loadAccount(agentAddress),
+      BALANCE_LOOKUP_TIMEOUT_MS,
+      'horizon.loadAccount()',
+    )
     const usdcBalance = account.balances.find(
       (b) =>
         'asset_code' in b &&
@@ -200,33 +222,6 @@ async function main(): Promise<void> {
   }
 
   log('Init', `[KikisApp Agent] Started. Address: ${agentAddress} Balance: ${startingBalance} USDC`)
-  log('Init', `Network: ${STELLAR_NETWORK}, DailyCap: ${AGENT_DAILY_CAP_USDC} USDC`)
-  log('Init', `SpendStore: FileSpendStore (${AGENT_SPEND_STORE_PATH})`)
-  log('Init', `Provider A: ${PROVIDER_A_URL}`)
-  log('Init', `Provider B: ${PROVIDER_B_URL}`)
+  log('Init', `Network: ${STELLAR_NETWORK}, DailyCap: ${
 
-  const txHashes: {
-    x402?: string
-    mppCharge?: string
-    channelOpen?: string
-    channelClose?: string
-  } = {}
-  let closeResult: CloseResult | null = null
-
-  // ── Step 2: x402 discrete query ───────────────────────────────────────────
-
-  log('x402', 'Querying price endpoint with forced x402 mode...')
-  const x402Result = await client.pay(`${PROVIDER_A_URL}/price`, { forceMode: 'x402' })
-
-  if (!x402Result.txHash) {
-    throw new Error(`x402 payment returned null txHash — settlement did not complete`)
-  }
-
-  txHashes.x402 = x402Result.txHash
-  log('x402', `mode=${x402Result.mode} txHash=${x402Result.txHash} amount=${x402Result.amount}`)
-  log('x402', `price=${JSON.stringify((x402Result.data as { price?: string })?.price)}`)
-  log('x402', `explorer: ${explorerLink(x402Result.txHash)}`)
-
-
-
-/* … truncated 2098 chars — edit only what you need near the top … */
+/* … truncated 532 chars — edit only what you need near the top … */

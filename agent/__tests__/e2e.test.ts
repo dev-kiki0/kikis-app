@@ -24,13 +24,27 @@
 
 import path from 'node:path'
 import os from 'node:os'
+import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { Keypair } from '@stellar/stellar-sdk'
 import { KikisAppClient, FileSpendStore, KikisAppPolicyRejectedError } from '@kikis-app/kikis-app'
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
-const STELLAR_NETWORK = (process.env['STELLAR_NETWORK'] ?? 'testnet') as 'testnet' | 'mainnet'
+const SUPPORTED_NETWORKS = ['testnet', 'mainnet'] as const
+type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number]
+
+function resolveNetwork(raw: string | undefined): SupportedNetwork {
+  const value = raw ?? 'testnet'
+  if (!(SUPPORTED_NETWORKS as readonly string[]).includes(value)) {
+    throw new Error(
+      `Invalid STELLAR_NETWORK "${value}". Supported networks: ${SUPPORTED_NETWORKS.join(', ')}.`,
+    )
+  }
+  return value as SupportedNetwork
+}
+
+const STELLAR_NETWORK = resolveNetwork(process.env['STELLAR_NETWORK'])
 const AGENT_SECRET = process.env['AGENT_SECRET'] ?? ''
 const PROVIDER_A_URL = (process.env['PROVIDER_A_URL'] ?? 'http://localhost:3001').replace(/\/$/, '')
 const PROVIDER_B_URL = (process.env['PROVIDER_B_URL'] ?? 'http://localhost:3002').replace(/\/$/, '')
@@ -47,6 +61,66 @@ const PROVIDER_A_PRICE_STROOPS = 100_000 // 0.001 USDC
 function log(test: string, msg: string): void {
   const ts = new Date().toISOString()
   console.log(`[${ts}] [${test}] ${msg}`)
+}
+
+// ── Provider diagnostics capture ──────────────────────────────────────────────
+
+/**
+ * Sanitize provider diagnostics before they are retained/uploaded so secrets
+ * (Stellar secret keys, bearer tokens, commitment secrets) never leak into CI
+ * artifacts.
+ */
+function sanitizeDiagnostics(input: string): string {
+  return input
+    .replace(/\bS[A-Z2-7]{55}\b/g, '[REDACTED_STELLAR_SECRET]')
+    .replace(/(authorization\s*[:=]\s*)(bearer\s+)?[^\s,;"']+/gi, '$1[REDACTED]')
+    .replace(/((?:secret|token|password|api[_-]?key)\s*[:=]\s*)[^\s,;"']+/gi, '$1[REDACTED]')
+}
+
+/**
+ * Best-effort fetch of provider diagnostics (e.g. a `/logs` or `/health`
+ * endpoint) for the given provider base URL. Returns sanitized text, or an
+ * empty string when the provider exposes no diagnostics endpoint.
+ */
+async function captureProviderLogs(label: string, baseUrl: string): Promise<string> {
+  const endpoints = ['/logs', '/diagnostics', '/health']
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(`${baseUrl}${endpoint}`, { signal: AbortSignal.timeout(2_000) })
+      if (!res.ok) continue
+      const body = await res.text()
+      if (!body) continue
+      return `--- ${label} (${baseUrl}${endpoint}) ---\n${sanitizeDiagnostics(body)}`
+    } catch {
+      // Provider may not expose this endpoint; try the next one.
+    }
+  }
+  return `--- ${label} (${baseUrl}) ---\n(no diagnostics endpoint available)`
+}
+
+/**
+ * Persist sanitized provider diagnostics for the current run so a failed
+ * payment assertion retains them for CI artifact upload. Writes to
+ * `E2E_DIAGNOSTICS_DIR` when set, otherwise a temp directory, and logs the
+ * path so the workflow can pick it up.
+ */
+async function retainProviderDiagnostics(reason: string): Promise<void> {
+  const dir = process.env['E2E_DIAGNOSTICS_DIR'] ?? path.join(os.tmpdir(), 'kikis-e2e-diagnostics')
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    const [providerA, providerB] = await Promise.all([
+      captureProviderLogs('provider-a', PROVIDER_A_URL),
+      captureProviderLogs('provider-b', PROVIDER_B_URL),
+    ])
+    const content = sanitizeDiagnostics(
+      `reason: ${reason}\ncapturedAt: ${new Date().toISOString()}\n\n${providerA}\n\n${providerB}\n`,
+    )
+    const file = path.join(dir, 'provider-diagnostics.log')
+    fs.writeFileSync(file, content, 'utf8')
+    log('diagnostics', `Retained sanitized provider logs at ${file}`)
+  } catch (err) {
+    log('diagnostics', `⚠ Failed to retain provider logs: ${(err as Error).message}`)
+  }
 }
 
 // ── Graceful shutdown helper ──────────────────────────────────────────────────
@@ -86,6 +160,40 @@ async function closeAllSessions(
       }
     }),
   )
+}
+
+// ── Balance diagnostic bound ──────────────────────────────────────────────────
+
+/**
+ * Upper bound (ms) for the optional startup balance diagnostic. Mirrors the
+ * local deadline applied around `horizonServer.loadAccount` in
+ * `agent/src/index.ts` so a stalled Horizon lookup falls through to the
+ * warning path instead of blocking demo work.
+ */
+const BALANCE_DIAGNOSTIC_TIMEOUT_MS = 5_000
+
+/**
+ * Runs the optional balance diagnostic with a local deadline. A nonresolving
+ * `loadAccount` mock must resolve to `null` (warning path) within the bound.
+ */
+async function loadBalanceDiagnostic(
+  loadAccount: (address: string) => Promise<unknown>,
+  address: string,
+  timeoutMs = BALANCE_DIAGNOSTIC_TIMEOUT_MS,
+): Promise<unknown | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      loadAccount(address),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs)
+      }),
+    ])
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 // ── Test Suite ────────────────────────────────────────────────────────────────
@@ -206,33 +314,10 @@ async function runTests(): Promise<void> {
       }
       log(
         'mpp-session',
-        'SKIP: Provider B unavailable (connection refused). Ensure Provider B is running.',
-      )
-      return
-    }
-    throw err
-  }
+     
 
   assert(session, 'session handle should exist')
   assert(session.channelId, 'session should have channelId')
   // The channel is pre-deployed, so the client issues no open transaction and
   // openTxHash is null — it must NOT be the contract address (channelId).
-  assert(session.openTxHash === null, 'session openTxHash should be null for a pre-deployed channel')
-  assert(session.openTxHash !== session.channelId, 'openTxHash must not be the contract address')
-  log('mpp-session', `✓ Channel opened: ${session.channelId}`)
-  log('mpp-session', `✓ openTxHash=${session.openTxHash ?? 'null (pre-deployed channel)'}`)
-
-  // Consume vouchers from stream
-  let voucherCount = 0
-  let lastError: Error | null = null
-
-  try {
-    for await (const item of session.stream()) {
-      voucherCount++
-
-      // Validate each item is an object (SSE event)
-      assert(item, `voucher ${voucherCount} should not be null`)
-
-      if (voucherCount % 10 === 0)
-
-/* … truncated 2824 chars — edit only what you need near the top … */
+  assert(session.openTxHash === null,

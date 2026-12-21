@@ -31,6 +31,22 @@ export interface NulthSignerConfig extends NulthClientConfig {
 }
 
 /**
+ * Typed configuration error thrown when a Nulth manifest or signer config is
+ * missing required pricing/context data.
+ */
+export class NulthConfigurationError extends Error {
+  readonly code: string
+  readonly mode?: string
+
+  constructor(message: string, options: { code?: string; mode?: string } = {}) {
+    super(message)
+    this.name = 'NulthConfigurationError'
+    this.code = options.code ?? 'NULTH_CONFIGURATION_ERROR'
+    this.mode = options.mode
+  }
+}
+
+/**
  * Create an x402-compatible signer that pays from a Nulth ZK account.
  * Proofs are built off-chain; allowlist and cap never leave the agent.
  *
@@ -110,7 +126,32 @@ export function setNulthPaymentContext(
   config.paymentContext = context
 }
 
-/** Helper to prepare payment context from manifest pricing */
+/**
+ * Helper to prepare payment context from manifest pricing.
+ *
+ * Pricing assumptions:
+ * - `pricing[mode].amount` is a decimal USDC amount string (e.g. `"0.25"`),
+ *   not stroops. It is parsed with `usdcToStroops`, which scales by 7 decimals
+ *   (1 USDC = 10_000_000 stroops).
+ * - Manifest subset consumed: root `asset_contract` (used as `assetContract`),
+ *   the single `pricing[mode]` entry for the requested `mode`, and the payee.
+ * - Payee override: if `pricing[mode].payee` is set it takes precedence over the
+ *   root `manifest.payee`; otherwise the root payee is used.
+ *
+ * Example manifest with a payee override:
+ * ```json
+ * {
+ *   "payee": "G_ROOT_PAYEE",
+ *   "asset_contract": "C_USDC_CONTRACT",
+ *   "pricing": {
+ *     "x402": { "amount": "0.25", "payee": "G_OVERRIDE_PAYEE" }
+ *   }
+ * }
+ * ```
+ * `paymentContextFromManifest(manifest, 'x402', 123)` yields
+ * `{ payee: 'G_OVERRIDE_PAYEE', amountStroops: 2_500_000n,
+ *    assetContract: 'C_USDC_CONTRACT', ledgerSequence: 123 }`.
+ */
 export function paymentContextFromManifest(
   manifest: {
     payee: string
@@ -122,7 +163,10 @@ export function paymentContextFromManifest(
 ): Omit<PaymentAuthContext, 'authEntry'> {
   const pricing = manifest.pricing[mode]
   if (!pricing) {
-    throw new Error(`manifest.pricing.${mode} missing`)
+    throw new NulthConfigurationError(`manifest.pricing.${mode} missing`, {
+      code: 'MISSING_PRICING_MODE',
+      mode,
+    })
   }
   return {
     payee: pricing.payee ?? manifest.payee,
@@ -142,12 +186,19 @@ export function createPolicyState(input: {
 }): import('./types.js').NulthPolicyState {
   const dailyCapStroops = usdcToStroops(input.dailyCapUsdc)
   const witnessSecret = input.witnessSecret
+  const ledgerSequence = input.ledgerSequence ?? 0
+  if (!Number.isInteger(ledgerSequence) || ledgerSequence < 0) {
+    throw new NulthConfigurationError(
+      `Invalid ledgerSequence: expected a non-negative integer, received ${String(input.ledgerSequence)}`,
+      { code: 'INVALID_LEDGER_SEQUENCE' },
+    )
+  }
   return {
     dailyCapStroops,
     allowlistCommitment: commitAllowlist(input.allowedPayees, witnessSecret),
     allowedPayees: input.allowedPayees,
     dailySpendStroops: 0n,
-    dayBucket: dayBucket(input.ledgerSequence ?? 0),
+    dayBucket: dayBucket(ledgerSequence),
     witnessSecret,
     ...(input.expiryLedger !== undefined ? { expiryLedger: input.expiryLedger } : {}),
   }
