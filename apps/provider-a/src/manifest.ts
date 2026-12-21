@@ -43,3 +43,33 @@ export function buildManifest({ network, payee, assetContract }: ManifestInput):
     categories: ['data/price/crypto'],
   }
 }
+
+export const REGISTRATION_WINDOW_MS = 60_000
+
+export interface RegistrationThrottle {
+  shouldRegister: (key: string, now?: number) => boolean
+  reset: () => void
+}
+
+/**
+ * Coalesces repeated manifest registrations for the same key within a window
+ * so multiple app creations share a single registry write.
+ */
+export function createRegistrationThrottle(
+  windowMs: number = REGISTRATION_WINDOW_MS,
+): RegistrationThrottle {
+  const lastRegistered = new Map<string, number>()
+  return {
+    shouldRegister(key: string, now: number = Date.now()): boolean {
+      const last = lastRegistered.get(key)
+      if (last !== undefined && now - last < windowMs) {
+        return false
+      }
+      lastRegistered.set(key, now)
+      return true
+    },
+    reset(): void {
+      lastRegistered.clear()
+    },
+  }
+}

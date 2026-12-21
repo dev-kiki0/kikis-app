@@ -41,8 +41,35 @@ export interface DailySpend {
 // ── Interface ──────────────────────────────────────────────────────────────────
 
 /**
- * Computes the next accumulator from the current one. Return `null` or
- * `undefined` to leave the stored state unchanged; throw to abort.
+ * Computes the next accumulator from the current one.
+ *
+ * Return `null` or `undefined` to cancel the write: the store skips
+ * persistence and leaves the stored state unchanged (e.g. when a reservation
+ * is already recorded or the update is a no-op). Throw to abort the update
+ * and surface the error to the caller.
+ *
+ * @example
+ * ```ts
+ * // Custom store: skip persistence when the updater returns null/undefined
+ * const store: SpendStore = {
+ *   async read() { return loadFromDb() },
+ *   async write(state) { await saveToDb(state) },
+ *   async mutate(updateFn) {
+ *     const next = await updateFn(await this.read())
+ *     if (next == null) return // cancelled: no write
+ *     await this.write(next)
+ *   },
+ * }
+ *
+ * // Caller: mutate with a spy on write to observe the no-write path
+ * const writeSpy = vi.spyOn(store, 'write')
+ * await store.mutate(() => null) // cancels: writeSpy not called
+ * await store.mutate((cur) => cur) // persists: writeSpy called once
+ *
+ * // Error path: throwing from the updater aborts and propagates
+ * await expect(store.mutate(() => { throw new Error('cap exceeded') }))
+ *   .rejects.toThrow('cap exceeded')
+ * ```
  */
 export type SpendUpdater = (
   current: DailySpend | null,
@@ -68,6 +95,9 @@ export interface SpendStore {
    * agents cannot read the same total and overwrite each other's spend.
    * Optional so stores written against the original `read`/`write` contract
    * keep compiling; those remain serialized only within one client instance.
+   *
+   * Implementations must skip `write` when the updater returns `null` or
+   * `undefined`, and must let errors thrown by the updater propagate.
    */
   mutate?(updateFn: SpendUpdater): Promise<void>
 }

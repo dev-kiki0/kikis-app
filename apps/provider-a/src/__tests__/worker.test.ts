@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import worker, { clearOrderBookCache, getOrderBook, type Env } from '../worker.js'
+import worker, {
+  clearOrderBookCache,
+  getOrderBook,
+  resetRegistrationThrottle,
+  type Env,
+} from '../worker.js'
 import { TESTNET_USDC_CONTRACT } from '../manifest.js'
 
 const mockCtx = {
@@ -150,6 +155,55 @@ describe('provider-a orderbook cache & 429 resilience', () => {
     }
   })
 
+  it('keeps concurrent reads for different depths scoped to their requested limit', async (t) => {
+    clearOrderBookCache()
+
+    const depthSnapshot = (limit: number) => ({
+      asks: Array.from({ length: limit }, (_, i) => ({
+        price: `0.${String(100 + i).padStart(7, '0')}`,
+        amount: '1.0000000',
+      })),
+      bids: Array.from({ length: limit }, (_, i) => ({
+        price: `0.${String(90 - i).padStart(7, '0')}`,
+        amount: '1.0000000',
+      })),
+    })
+
+    const pending = new Map<number, () => void>()
+    const requestedLimits: number[] = []
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+      const limit = Number(url.searchParams.get('limit') ?? '0')
+      requestedLimits.push(limit)
+      await new Promise<void>((resolve) => pending.set(limit, resolve))
+      return new Response(JSON.stringify(depthSnapshot(limit)), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+
+    const shallowPromise = getOrderBook('testnet', 1)
+    const deepPromise = getOrderBook('testnet', 5)
+
+    // Wait until both Horizon queries are in flight, then resolve them out of order.
+    while (pending.size < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    pending.get(5)!()
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    pending.get(1)!()
+
+    const [shallow, deep] = await Promise.all([shallowPromise, deepPromise])
+
+    assert.deepEqual(requestedLimits.sort((a, b) => a - b), [1, 5])
+    assert.equal(shallow.data.asks.length, 1, 'limit=1 read must return a 1-level book')
+    assert.equal(shallow.data.bids.length, 1)
+    assert.equal(deep.data.asks.length, 5, 'limit=5 read must return a 5-level book')
+    assert.equal(deep.data.bids.length, 5)
+    assert.equal(shallow.data.asks[0]?.price, depthSnapshot(1).asks[0]!.price)
+    assert.equal(deep.data.asks[0]?.price, depthSnapshot(5).asks[0]!.price)
+  })
+
   it('serves the cached snapshot within the 2s TTL without re-querying Horizon', async (t) => {
     clearOrderBookCache()
     let horizonCalls = 0
@@ -207,7 +261,9 @@ describe('provider-a orderbook cache & 429 resilience', () => {
     let horizonResponse: () => Response = okOrderBook
     t.mock.method(globalThis, 'fetch', async () => horizonResponse())
 
-    await getOrderBook('testnet', 1)
+    const primed = await getOrderBook('testnet', 1)
+    assert.equal(primed.stale, false)
+
     now = start + 31_000
     horizonResponse = () => new Response('rate limited', { status: 429 })
 

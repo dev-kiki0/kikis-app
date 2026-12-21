@@ -11,6 +11,13 @@
  *      the pull-payment, and returns the model response.
  *   4. Each charge settles on-chain independently — no channel required.
  *
+ * Mock payee lifetime:
+ *   The mock provider generates a fresh random keypair on every launch, so its
+ *   payee address and manifest identity change on each restart. Two runs will
+ *   therefore show different payees and manifest identities; do not assume a
+ *   stable account across restarts. To use a stable payee, run against a live
+ *   provider instead (see below).
+ *
  * Run against a live provider by setting:
  *   INFERENCE_PROVIDER_URL=https://your-inference-endpoint.example.com
  *   START_MOCK_PROVIDER=false
@@ -35,6 +42,8 @@ const MOCK_PORT = 3100
 
 // Mock provider keypair — generated fresh each run, no secret hardcoded.
 // Provider and client share this keypair within the same process.
+// Because it is random per launch, the mock payee and manifest identity change
+// on every restart; repeated runs do not reuse one stable account.
 const MOCK_PROVIDER_KEYPAIR = Keypair.random()
 const MOCK_PROVIDER_SECRET = MOCK_PROVIDER_KEYPAIR.secret()
 
@@ -133,52 +142,55 @@ async function main(): Promise<void> {
 
     let server: ReturnType<typeof serve> | null = null
 
-    if (START_MOCK) {
-        if (!USDC_CONTRACT) {
-            console.error('FATAL: USDC_ASSET_CONTRACT is required for mainnet when starting the mock provider')
-            process.exit(1)
+    try {
+        if (START_MOCK) {
+            if (!USDC_CONTRACT) {
+                console.error('FATAL: USDC_ASSET_CONTRACT is required for mainnet when starting the mock provider')
+                process.exit(1)
+            }
+            const app = buildMockServer()
+            server = serve({ fetch: app.fetch, port: MOCK_PORT })
+            console.log(`[mock-provider] listening on http://localhost:${MOCK_PORT}`)
+            console.log(`[mock-provider] payee=${MANIFEST.payee} (fresh per launch; changes on restart)`)
+            // Give the server a tick to bind before the client connects.
+            await new Promise((r) => setTimeout(r, 50))
         }
-        const app = buildMockServer()
-        server = serve({ fetch: app.fetch, port: MOCK_PORT })
-        console.log(`[mock-provider] listening on http://localhost:${MOCK_PORT}`)
-        // Give the server a tick to bind before the client connects.
-        await new Promise((r) => setTimeout(r, 50))
-    }
 
-    const inferUrl = `${INFERENCE_PROVIDER_URL}/infer`
+        const inferUrl = `${INFERENCE_PROVIDER_URL}/infer`
 
-    const client = new KikisAppClient({
-        wallet: AGENT_SECRET,
-        network: STELLAR_NETWORK,
-        spendCap: { daily: '0.10', asset: 'USDC' },
-    })
-
-    console.log(`[client] network=${STELLAR_NETWORK}`)
-    console.log(`[client] provider=${inferUrl}`)
-    console.log(`[client] sending ${PROMPTS.length} inference requests via mpp-charge\n`)
-
-    for (let i = 0; i < PROMPTS.length; i++) {
-        const prompt = PROMPTS[i]!
-        process.stdout.write(`#${String(i + 1).padStart(2, '0')} prompt="${prompt}"\n`)
-
-        // client.pay() handles the full 402 → sign → retry cycle.
-        // mpp-charge is the preferred mode for the mock manifest, so no forceMode needed.
-        const result = await client.pay(inferUrl, {
-            forceMode: 'mpp-charge',
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ prompt }),
+        const client = new KikisAppClient({
+            wallet: AGENT_SECRET,
+            network: STELLAR_NETWORK,
+            spendCap: { daily: '0.10', asset: 'USDC' },
         })
-        const data = result.data as { response?: string; model?: string }
 
-        console.log(`     response="${data.response}"`)
-        console.log(`     model=${data.model ?? 'unknown'}  txHash=${result.txHash ?? 'n/a'}  paid=${result.amount} USDC\n`)
-    }
+        console.log(`[client] network=${STELLAR_NETWORK}`)
+        console.log(`[client] provider=${inferUrl}`)
+        console.log(`[client] sending ${PROMPTS.length} inference requests via mpp-charge\n`)
 
-    console.log(`[done] ${PROMPTS.length} inferences completed via mpp-charge`)
+        for (let i = 0; i < PROMPTS.length; i++) {
+            const prompt = PROMPTS[i]!
+            process.stdout.write(`#${String(i + 1).padStart(2, '0')} prompt="${prompt}"\n`)
 
-    if (server) {
-        server.close()
+            // client.pay() handles the full 402 → sign → retry cycle.
+            // mpp-charge is the preferred mode for the mock manifest, so no forceMode needed.
+            const result = await client.pay(inferUrl, {
+                forceMode: 'mpp-charge',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prompt }),
+            })
+            const data = result.data as { response?: string; model?: string }
+
+            console.log(`     response="${data.response}"`)
+            console.log(`     model=${data.model ?? 'unknown'}  txHash=${result.txHash ?? 'n/a'}  paid=${result.amount} USDC\n`)
+        }
+
+        console.log(`[done] ${PROMPTS.length} inferences completed via mpp-charge`)
+    } finally {
+        if (server) {
+            server.close()
+        }
     }
 }
 
