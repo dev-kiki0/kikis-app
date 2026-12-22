@@ -35,6 +35,30 @@ describe('InMemorySeenTxStore', () => {
     assert.deepEqual(store.get('k1'), record)
   })
 
+  it('returns independent snapshots so mutating returned headers does not affect subsequent reads', () => {
+    const store = new InMemorySeenTxStore({ warn: false })
+    const inputHeaders = { 'X-Payment-Response': 'original' }
+    store.set('k1', {
+      txHash: 'tx_abc',
+      headers: inputHeaders,
+      createdAt: 1_700_000_000_000,
+    })
+
+    // Mutating the caller's original headers object after set() must not leak into the store.
+    inputHeaders['X-Payment-Response'] = 'mutated-after-set'
+
+    const firstRead = store.get('k1')
+    assert.ok(firstRead?.headers)
+    assert.equal(firstRead.headers['X-Payment-Response'], 'original')
+
+    // Mutating the first returned header object must not affect a second read.
+    firstRead.headers['X-Payment-Response'] = 'mutated-after-first-get'
+    firstRead.headers['X-Extra'] = 'injected'
+
+    const secondRead = store.get('k1')
+    assert.deepEqual(secondRead?.headers, { 'X-Payment-Response': 'original' })
+  })
+
   it('evicts the oldest entry past maxEntries (FIFO)', () => {
     const store = new InMemorySeenTxStore({ maxEntries: 2, warn: false })
     store.set('a', { txHash: 'a', createdAt: Date.now() })

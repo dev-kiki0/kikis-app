@@ -372,6 +372,8 @@ export async function handleStreamSession(
   const limit = max_messages ?? 1
   const messages: unknown[] = []
   const iterator = session.stream()[Symbol.asyncIterator]()
+  let streamError: unknown = null
+  let hasStreamError = false
 
   try {
     for (let i = 0; i < limit; i++) {
@@ -380,31 +382,45 @@ export async function handleStreamSession(
       messages.push(value)
     }
   } catch (error) {
+    streamError = error
+    hasStreamError = true
+  }
+
+  let cleanupError: unknown = null
+  let hasCleanupError = false
+  try {
+    // Close the generator created for this call so it does not linger.
+    await iterator.return?.()
+  } catch (error) {
+    cleanupError = error
+    hasCleanupError = true
+  }
+
+  if (hasStreamError || hasCleanupError) {
     // Return the already-paid messages rather than losing them. Do not rethrow:
     // the dispatcher's catch would drop the batch and the spend it represents.
+    const primaryError = hasStreamError ? streamError : cleanupError
+    const payload: Record<string, unknown> = {
+      success: false,
+      error: primaryError instanceof Error ? primaryError.message : String(primaryError),
+      channel_id,
+      count: messages.length,
+      messages,
+      stats: session.stats?.(),
+    }
+    if (hasCleanupError) {
+      payload.cleanup_error =
+        cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+    }
     return {
       content: [
         {
           type: 'text',
-          text: JSON.stringify(
-            {
-              success: false,
-              error: error instanceof Error ? error.message : String(error),
-              channel_id,
-              count: messages.length,
-              messages,
-              stats: session.stats(),
-            },
-            null,
-            2,
-          ),
+          text: JSON.stringify(payload, null, 2),
         },
       ],
       isError: true,
     }
-  } finally {
-    // Close the generator created for this call so it does not linger.
-    await iterator.return?.()
   }
 
   return ok({

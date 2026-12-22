@@ -122,6 +122,19 @@ describe('SupabaseSeenTxStore', () => {
     })
   })
 
+  it('throws KikisAppNetworkError when a settled row has an invalid created_at timestamp', async () => {
+    const row: SettlementRow = {
+      tx_hash: 'tx_invalid_ts',
+      headers: { 'X-Payment-Response': 'encoded-response' },
+      created_at: 'not-a-valid-timestamp',
+    }
+    const store = new SupabaseSeenTxStore(mockSupabase({ data: row }).client)
+    await assert.rejects(() => store.get('key_bad_ts'), {
+      name: 'KikisAppNetworkError',
+      message: /SupabaseSeenTxStore\.get failed: invalid created_at timestamp/,
+    })
+  })
+
   it('writes created_at from the record on set', async () => {
     const createdAt = Date.UTC(2026, 8, 1, 12, 0, 0)
     const { client, upserts } = mockSupabase({})

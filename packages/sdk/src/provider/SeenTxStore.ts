@@ -38,7 +38,13 @@ export interface SettlementScope {
   payTo: string
 }
 
-/** Cached outcome of a settlement, replayed on a duplicate payment. */
+/**
+ * Cached outcome of a settlement, replayed on a duplicate payment.
+ *
+ * {@link InMemorySeenTxStore} treats stored records as owned snapshots: `set`
+ * and `get` shallow-clone the record and its `headers` map so caller mutations
+ * to a returned record or its nested `headers` do not affect cached entries.
+ */
 export interface SettlementRecord {
   /** On-chain transaction hash (or settlement reference), if known. */
   txHash: string | null
@@ -185,10 +191,21 @@ export async function checkSettlementReplay(
  * Default in-memory {@link SeenTxStore}. Bounded by `maxEntries` with FIFO
  * eviction so a long-running process cannot grow without limit.
  *
+ * Records and their nested `headers` maps are cloned on `set` and `get`, so
+ * callers receive independent snapshots and cannot mutate the cached entry
+ * through a returned object.
+ *
  * **Not durable.** On serverless/edge runtimes each request may land on a
  * fresh isolate with an empty cache, which causes duplicate settlements.
  * Supply a persistent implementation (Supabase, Redis, …) in production.
  */
+function cloneSettlementRecord(record: SettlementRecord): SettlementRecord {
+  return {
+    ...record,
+    ...(record.headers ? { headers: { ...record.headers } } : {}),
+  }
+}
+
 export class InMemorySeenTxStore implements SeenTxStore {
   private readonly map = new Map<string, SettlementRecord>()
   private readonly replayCounts = new Map<string, number>()
@@ -213,7 +230,8 @@ export class InMemorySeenTxStore implements SeenTxStore {
   private readonly maxEntries: number
 
   get(key: string): SettlementRecord | undefined {
-    return this.map.get(key)
+    const record = this.map.get(key)
+    return record ? cloneSettlementRecord(record) : undefined
   }
 
   set(key: string, record: SettlementRecord): void {

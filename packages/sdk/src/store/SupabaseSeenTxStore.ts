@@ -113,11 +113,18 @@ export class SupabaseSeenTxStore implements SeenTxStore {
 
     if (!data) return undefined
 
+    const createdAt = Date.parse(data.created_at)
+    if (!Number.isFinite(createdAt)) {
+      throw new KikisAppNetworkError(
+        `SupabaseSeenTxStore.get failed: invalid created_at timestamp "${String(data.created_at)}"`,
+      )
+    }
+
     const headers = data.headers
     return {
       txHash: data.tx_hash ?? null,
       ...(headers ? { headers } : {}),
-      createdAt: Date.parse(data.created_at),
+      createdAt,
     }
   }
 
