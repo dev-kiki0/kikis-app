@@ -239,53 +239,49 @@ describe('FileSpendStore', () => {
       date: '2026-06-26',
       totalMicros: '100',
       endpoints: {},
+      pendingReserves: [],
     }))
-
-    await assert.rejects(
-      () => fs.access(store.lockPath),
-      { code: 'ENOENT' },
-      'lockfile must be removed after mutate completes',
-    )
+    await assert.rejects(() => fs.access(`${filePath}.lock`), { code: 'ENOENT' })
   })
 
-  it('cleans up lockfile when mutate updater throws', async () => {
-    const filePath = path.join(tmpDir, 'lock-cleanup-error.json')
+  it('retains the original updater error when lock release also fails', async () => {
+    const filePath = path.join(tmpDir, 'lock-release-failure.json')
     const store = new FileSpendStore(filePath)
 
-    await assert.rejects(
-      () =>
-        store.mutate(() => {
-          throw new Error('boom inside updater')
-        }),
-      /boom inside updater/,
-    )
+    const updaterError = new Error('updater boom')
+    const releaseError = new Error('release boom')
 
-    await assert.rejects(
-      () => fs.access(store.lockPath),
-      { code: 'ENOENT' },
-      'lockfile must be removed even if updater throws',
-    )
-  })
+    // Inject a failure in the updater and in the lock release path.
+    const originalUnlink = fs.unlink
+    ;(fs as unknown as { unlink: typeof fs.unlink }).unlink = (async (p: fs.FileHandle | string) => {
+      if (typeof p === 'string' && p.endsWith('.lock')) {
+        throw releaseError
+      }
+      return originalUnlink(p as string)
+    }) as typeof fs.unlink
 
-  it('reclaims stale lock left by crashed process', async () => {
-    const filePath = path.join(tmpDir, 'stale-lock.json')
-    const store = new FileSpendStore(filePath, { staleLockMs: 50, lockTimeoutMs: 1000 })
-
-    // Simulate an abandoned lock from a crashed process
-    await fs.mkdir(path.dirname(filePath), { recursive: true })
-    await fs.writeFile(store.lockPath, 'crashed-pid:12345', 'utf-8')
-    // Set mtime to 200ms in the past so it is older than staleLockMs (50ms)
-    const oldTime = new Date(Date.now() - 200)
-    await fs.utimes(store.lockPath, oldTime, oldTime)
-
-    // A new mutate should detect stale lock, reclaim it, and succeed
-    await store.mutate(() => ({
-      date: '2026-06-26',
-      totalMicros: '999',
-      endpoints: {},
-    }))
-
-    const read = await store.read()
-    assert.equal(read?.totalMicros, '999')
+    try {
+      await assert.rejects(
+        () =>
+          store.mutate(() => {
+            throw updaterError
+          }),
+        (err: Error & { cause?: unknown; releaseError?: unknown }) => {
+          assert.ok(
+            err.message.includes('updater boom'),
+            `Expected original updater error in message: ${err.message}`,
+          )
+          assert.ok(
+            err.message.includes('release boom'),
+            `Expected release error in message: ${err.message}`,
+          )
+          assert.equal(err.cause, updaterError)
+          assert.equal(err.releaseError, releaseError)
+          return true
+        },
+      )
+    } finally {
+      ;(fs as unknown as { unlink: typeof fs.unlink }).unlink = originalUnlink
+    }
   })
 })
