@@ -6,15 +6,19 @@ KikisApp moves real money on Stellar. The bar for a change is that it is verifie
 
 | Tool | Version | Why |
 |---|---|---|
-| Node | **>= 22** | `wrangler` 4 refuses to run on Node 20, and both providers build through it |
+| Node | **>= 22** (CI: **22**) | `package.json` `engines.node` sets `>=22` (`wrangler` 4 refuses to run on Node 20); CI workflows pin `node-version: 22` in `actions/setup-node` |
 | pnpm | **9.15.9** | pinned in `packageManager` |
 | Rust | 1.94.1 | only for `contracts/` |
 
 Node 20 is the single most common cause of a red build here. Check before anything else:
 
 ```bash
-node --version   # must be v22 or newer
+node --version   # must be v22 or newer (matches engines.node ">=22"; CI runs on Node 22)
 ```
+
+Note the distinction between local support and CI:
+- **Minimum supported (`package.json` → `engines.node: ">=22"`)**: Any Node 22+ major (such as Node 22 or 24) is accepted locally.
+- **CI version (`.github/workflows/ci.yml`, `e2e.yml`, `release.yml`)**: `actions/setup-node` pins `node-version: 22`, so GitHub Actions specifically tests and builds on Node 22.
 
 ## Setup
 

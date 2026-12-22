@@ -123,6 +123,28 @@ function assertValidVoucherCount(count: number): void {
 }
 
 /**
+ * Validate a custom `failStatus` at middleware configuration time so invalid
+ * HTTP status codes fail immediately instead of when a request arrives.
+ */
+function assertValidFailStatus(status: number): void {
+  if (!Number.isFinite(status)) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be a finite number, received ${String(status)}`,
+    )
+  }
+  if (!Number.isInteger(status)) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be an integer, received ${String(status)}`,
+    )
+  }
+  if (status < 100 || status > 599) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be a valid HTTP status code (100-599), received ${String(status)}`,
+    )
+  }
+}
+
+/**
  * Drive a provider's settlement callbacks with synthetic data, with no Express
  * request involved. Useful for unit-testing an `onSettled` (e.g. a Supabase
  * write) in complete isolation. Returns the synthetic settlement record.
@@ -194,6 +216,37 @@ export async function runMockSettlement(
  *
  * const onSettled = vi.fn()
  * const app = express()
- * app.use('/price', createMockKikis
+ * app.use('/price', createMockKikisAppMiddleware({ mode: 'x402', payment: 'auto-pass', onSettled }))
+ * app.get('/price', (_req, res) => res.json({ price: '42' }))
+ *
+ * await request(app).get('/price').expect(200)
+ * expect(onSettled).toHaveBeenCalledWith(
+ *   expect.any(String),
+ *   '0.001',
+ *   'x402',
+ *   expect.any(String), // payer
+ * )
+ * ```
+ */
+export function createMockKikisAppMiddleware(opts: MockKikisAppOptions = {}): RequestHandler {
+  const payment = opts.payment ?? 'auto-pass'
+  const failStatus = opts.failStatus ?? 402
+  assertValidFailStatus(failStatus)
 
-/* … truncated 1002 chars — edit only what you need near the top … */
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (payment === 'auto-fail') {
+      res.status(failStatus).json({
+        error: 'payment required',
+        detail: 'mock kikis-app middleware: payment=auto-fail',
+      })
+      return
+    }
+
+    void runMockSettlement(opts)
+      .then((record) => {
+        if (record) (req as Request & { 'kikis-app'?: MockSettlementRecord })['kikis-app'] = record
+        next()
+      })
+      .catch((err) => next(err))
+  }
+}

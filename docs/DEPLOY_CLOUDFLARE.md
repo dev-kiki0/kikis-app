@@ -32,7 +32,7 @@ cp apps/provider-b/.dev.vars.example apps/provider-b/.dev.vars
 
 Non-secret environment variables (such as `STELLAR_NETWORK` and `PUBLIC_BASE_URL`) live directly in each provider's `wrangler.jsonc`.
 
-When `SUPABASE_URL` is configured, apply the database migrations in [supabase/migrations/](../supabase/migrations/) to your Supabase project.
+When `SUPABASE_URL` is configured, apply the database migrations in [supabase/migrations/](../supabase/migrations/) to your Supabase project. Note that `providers.base_url` has a global `UNIQUE` constraint across all networks (`supabase/migrations/001_init.sql`), so operators deploying both `testnet` and `mainnet` against the same registry must assign a distinct `PUBLIC_BASE_URL` per network (see [docs/MAINNET_DEPLOYMENT.md](MAINNET_DEPLOYMENT.md#provider-registry-providers-table-url-uniqueness-across-networks)).
 
 ### Scheduled triggers
 
