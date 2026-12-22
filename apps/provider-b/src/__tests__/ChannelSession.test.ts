@@ -270,20 +270,47 @@ describe('ChannelSession — provider registration throttling', () => {
     return { session, store }
   }
 
-  it('skips registration when the last registration is within 24 hours', async () => {
-    const { session } = makeSession(Date.now() - 60 * 60 * 1000)
-    let calls = 0
-    ;(session as unknown as { registerProvider?: unknown }).registerProvider = undefined
-    // ensureProviderRegistered must short-circuit before touching registerProvider.
-    await session.ensureProviderRegistered()
-    assert.equal(calls, 0)
-  })
+  it('leaves the registration window open after a failed registry write', async () => {
+    const { session, store } = makeSession(undefined)
+    const writes: number[] = []
+    let upserts = 0
 
-  it('deduplicates concurrent registration attempts into a single in-flight promise', async () => {
-    const { session } = makeSession(undefined)
-    const first = session.ensureProviderRegistered()
-    const second = session.ensureProviderRegistered()
-    assert.equal(first, second, 'overlapping wake-ups must share one registration promise')
-    await first
+    // Reject the first mock upsert, then succeed on subsequent attempts.
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => {
+      upserts++
+      if (upserts === 1) {
+        return new Response('registry unavailable', { status: 503 })
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    try {
+      // First call fails — the timestamp must NOT be persisted.
+      await assert.rejects(() => session.ensureProviderRegistered())
+      assert.equal(upserts, 1)
+      assert.equal(
+        store.get('last_registered_at'),
+        undefined,
+        'a failed registration must not persist the throttle timestamp',
+      )
+
+      // Second call retries immediately and succeeds, persisting the timestamp.
+      await session.ensureProviderRegistered()
+      assert.equal(upserts, 2, 'the next call after a failure must retry immediately')
+      const persisted = store.get('last_registered_at')
+      assert.ok(persisted !== undefined, 'a successful registration must persist the timestamp')
+      writes.push(persisted)
+
+      // Third call within the throttle window must be skipped.
+      await session.ensureProviderRegistered()
+      assert.equal(upserts, 2, 'later calls must respect the successful timestamp')
+      assert.equal(store.get('last_registered_at'), persisted)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

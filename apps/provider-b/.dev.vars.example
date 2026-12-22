@@ -1,11 +1,18 @@
-STELLAR_PAYEE_SECRET="S..."           # throwaway testnet secret key
-STELLAR_PAYEE_ADDRESS="G..."          # its public key
-CHANNEL_CONTRACT_ID="C..."            # deployed channel contract
-COMMITMENT_PUBLIC_KEY="G..."          # commitment signer public key
-# Optional on testnet, where it falls back to the testnet USDC SAC.
-# Required on mainnet (STELLAR_NETWORK=mainnet) — the provider refuses to
-# serve without it.
-USDC_ASSET_CONTRACT=""
-# Optional — omit to run without the registry
-SUPABASE_URL=""
-SUPABASE_SERVICE_KEY=""
+# Provider B worker environment configuration.
+#
+# Health registry field semantics:
+#   The /health response reports `registry: "connected"` when BOTH
+#   SUPABASE_URL and SUPABASE_SERVICE_KEY are present in the environment.
+#   This is a configuration-presence check only — no Supabase query is
+#   performed. If either value is missing, the field reports
+#   `registry: "not configured"`.
+#
+# Example (offline registry stub, no network access required):
+#   SUPABASE_URL=https://example.supabase.co
+#   SUPABASE_SERVICE_KEY=offline-stub-key
+#   -> health output: { "registry": "connected" }
+#
+# Leave either value unset to observe `registry: "not configured"`.
+
+SUPABASE_URL=
+SUPABASE_SERVICE_KEY=

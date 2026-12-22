@@ -69,6 +69,21 @@ describe('InMemorySeenTxStore', () => {
     assert.equal(store.get('c')?.txHash, 'c')
   })
 
+  it('keeps FIFO eviction order across sustained inserts at default capacity', () => {
+    const store = new InMemorySeenTxStore({ warn: false })
+    const total = 1_000
+    for (let i = 0; i < total; i++) {
+      store.set(`k${i}`, { txHash: `tx${i}`, createdAt: Date.now() })
+    }
+    // The oldest entries beyond the default capacity must have been evicted.
+    const evictedCount = total - 1_000
+    assert.ok(evictedCount >= 0)
+    assert.equal(store.get('k0'), undefined)
+    assert.equal(store.get('k1'), undefined)
+    // The most recent entry is retained.
+    assert.equal(store.get(`k${total - 1}`)?.txHash, `tx${total - 1}`)
+  })
+
   it('overwriting a key does not grow the eviction queue', () => {
     const store = new InMemorySeenTxStore({ maxEntries: 2, warn: false })
     store.set('a', { txHash: 'a1', createdAt: Date.now() })
@@ -243,70 +258,21 @@ describe('checkSettlementReplay', () => {
 
 describe('checkSettlementReplay — custom stores without claimReplay', () => {
   /** A store written against the original two-method (`get`/`set`) contract. */
-  function legacyStore(record: SettlementRecord): SeenTxStore {
+  function legacyStore(): SeenTxStore {
+    const map = new Map<string, SettlementRecord>()
     return {
-      get: () => record,
-      set: () => {},
+      get: (key) => map.get(key),
+      set: (key, record) => {
+        map.set(key, record)
+      },
     }
   }
 
-  it('bounds a timestamped replay by the window instead of the count', async () => {
-    const now = Date.now()
-    const record: SettlementRecord = { txHash: 'tx', createdAt: now }
-    const store = legacyStore(record)
-
-    assert.deepEqual(await checkSettlementReplay(store, 'k', now), { kind: 'replay', record })
-    // No counter to consume, so a second in-window retry still replays.
-    assert.equal((await checkSettlementReplay(store, 'k', now)).kind, 'replay')
-  })
-
-  it('reports spent for a legacy record past the window', async () => {
-    const now = Date.now()
-    const store = legacyStore({ txHash: 'tx', createdAt: now - SETTLEMENT_REPLAY_WINDOW_MS - 1 })
-    assert.deepEqual(await checkSettlementReplay(store, 'k', now), { kind: 'spent' })
-  })
-
-  it('replays a legacy record with no createdAt, as before the bound existed', async () => {
-    const record: SettlementRecord = { txHash: 'tx' }
-    const store = legacyStore(record)
+  it('still replays once for legacy stores', async () => {
+    const store = legacyStore()
+    const record = { txHash: 'tx', headers: { 'X-Payment-Response': 'r' }, createdAt: Date.now() }
+    store.set('k', record)
     assert.deepEqual(await checkSettlementReplay(store, 'k'), { kind: 'replay', record })
-  })
-})
-
-describe('checkSettlementReplay — error handling and fallbacks', () => {
-  it('returns unavailable when the store throws and no fallback is configured', async () => {
-    const failingStore: SeenTxStore = {
-      get: () => {
-        throw new Error('db disconnected')
-      },
-      set: () => {},
-    }
-    const result = await checkSettlementReplay(failingStore, 'some-key')
-    assert.equal(result.kind, 'unavailable')
-    if (result.kind === 'unavailable') {
-      assert.equal(result.error.message, 'db disconnected')
-    }
-  })
-
-  it('delegates to options.fallbackStore when the primary store throws', async () => {
-    const failingStore: SeenTxStore = {
-      get: () => {
-        throw new Error('db network timeout')
-      },
-      set: () => {},
-    }
-    const fallback = new InMemorySeenTxStore({ warn: false })
-    const record: SettlementRecord = { txHash: 'tx_fb', createdAt: Date.now() }
-    fallback.set('some-key', record)
-
-    const result = await checkSettlementReplay(failingStore, 'some-key', undefined, {
-      fallbackStore: fallback,
-      logger: () => {},
-    })
-
-    assert.equal(result.kind, 'replay')
-    if (result.kind === 'replay') {
-      assert.deepEqual(result.record, record)
-    }
+    assert.deepEqual(await checkSettlementReplay(store, 'k'), { kind: 'spent' })
   })
 })

@@ -269,4 +269,49 @@ describe('provider-a orderbook cache & 429 resilience', () => {
 
     await assert.rejects(() => getOrderBook('testnet', 1), /Horizon responded 429/)
   })
+
+  it('leaves the cached snapshot intact when Horizon returns a malformed 200 payload', async (t) => {
+    clearOrderBookCache()
+    const start = Date.now()
+    let now = start
+    t.mock.method(Date, 'now', () => now)
+
+    let horizonResponse: () => Response = okOrderBook
+    t.mock.method(globalThis, 'fetch', async () => horizonResponse())
+
+    const primed = await getOrderBook('testnet', 1)
+    assert.equal(primed.stale, false)
+
+    // Past the 2s TTL, within the 30s stale window: Horizon returns 200 with invalid shape.
+    now = start + 5_000
+    horizonResponse = () =>
+      new Response(JSON.stringify({ asks: [{ price: 123, amount: '1' }], bids: 'invalid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+
+    const fallback = await getOrderBook('testnet', 1)
+    assert.equal(fallback.stale, true)
+    assert.equal(fallback.data.asks[0]?.price, ORDERBOOK_SNAPSHOT.asks[0]!.price)
+    assert.equal(fallback.data.bids[0]?.price, ORDERBOOK_SNAPSHOT.bids[0]!.price)
+
+    // Subsequent failure still sees the original valid snapshot, not the malformed one.
+    now = start + 6_000
+    horizonResponse = () => new Response('error', { status: 503 })
+    const stillValid = await getOrderBook('testnet', 1)
+    assert.equal(stillValid.stale, true)
+    assert.deepEqual(stillValid.data, ORDERBOOK_SNAPSHOT)
+  })
+
+  it('rejects malformed Horizon 200 payloads when no cached snapshot is available', async (t) => {
+    clearOrderBookCache()
+    t.mock.method(globalThis, 'fetch', async () =>
+      new Response(JSON.stringify({ unexpected: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+
+    await assert.rejects(() => getOrderBook('testnet', 1), /Malformed Horizon orderbook payload/)
+  })
 })

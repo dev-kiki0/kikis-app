@@ -86,7 +86,12 @@ export interface HandlerDeps {
    * Optional: override the fetch used by open_session's min_deposit preflight.
    * When omitted the global fetch is used.
    */
-  fetchManifest?: (url: string) => Promise<{ json: () => Promise<unknown> }>
+  fetchManifest?: (url: string) => Promise<{
+    ok?: boolean
+    status?: number
+    statusText?: string
+    json: () => Promise<unknown>
+  }>
   /**
    * Optional: override ledger sequence fetching for testing check_vault_status.
    */
@@ -284,6 +289,17 @@ export async function handleOpenSession(
 
     const fetcher = fetchManifest ?? ((u: string) => fetch(u))
     const manifestResponse = await fetcher(manifestUrl)
+    if (
+      manifestResponse.ok === false ||
+      (typeof manifestResponse.status === 'number' &&
+        (manifestResponse.status < 200 || manifestResponse.status >= 300))
+    ) {
+      const statusPart =
+        typeof manifestResponse.status === 'number'
+          ? `HTTP ${manifestResponse.status}${manifestResponse.statusText ? ` ${manifestResponse.statusText}` : ''}`
+          : 'non-OK HTTP response'
+      return err(`Deposit preflight failed: ${statusPart} from ${manifestUrl}`)
+    }
     const manifest = (await manifestResponse.json()) as {
       pricing?: Record<string, { min_deposit?: string }>
     }
@@ -631,6 +647,7 @@ export async function handleCheckSpendCap(deps: HandlerDeps): Promise<ToolResult
   const { client } = deps
   const spendCap = client.getSpendCap?.()
   const dailyCap = spendCap?.daily ?? '0'
+  const asset = spendCap?.asset ?? 'USDC'
   const decimals = spendCap?.decimals ?? 7
 
   const today = new Date().toISOString().slice(0, 10)
@@ -653,6 +670,7 @@ export async function handleCheckSpendCap(deps: HandlerDeps): Promise<ToolResult
     daily_cap: dailyCap,
     spent_today: spentTodayStr,
     remaining: remainingStr,
+    asset,
   })
 }
 
