@@ -70,6 +70,34 @@ echo "  ok"
 step "typecheck all packages"
 pnpm -r typecheck || fail "typecheck failed"
 
+step "package resolution (arethetypeswrong)"
+# Mirrors CI: pack the SDKs and run arethetypeswrong against the tarballs so a
+# declaration/export mismatch is caught locally before push. The fixture under
+# scripts/fixtures/attw-mismatch has valid source types but a mismatched export
+# declaration; the check must flag it.
+attw_bin="$root/node_modules/.bin/attw"
+if [[ ! -x "$attw_bin" ]]; then
+  fail "arethetypeswrong (attw) is not installed. Run 'pnpm install' at the root."
+fi
+pack_dir="$(mktemp -d)"
+trap 'rm -rf "$install_log" "$pack_dir"' EXIT
+for pkg in @kikis-app/nulth-sdk @kikis-app/kikis-app; do
+  tarball="$(pnpm --filter "$pkg" pack --pack-destination "$pack_dir" 2>/dev/null | tail -n 1)"
+  if [[ -z "$tarball" || ! -f "$tarball" ]]; then
+    fail "failed to pack $pkg for arethetypeswrong"
+  fi
+  "$attw_bin" "$tarball" --profile node16 || fail "arethetypeswrong flagged $pkg"
+done
+# Fixture guard: the mismatched fixture must be rejected, proving the check
+# actually catches a declaration resolution mismatch.
+fixture_tarball="$root/scripts/fixtures/attw-mismatch/attw-mismatch-0.0.0.tgz"
+if [[ -f "$fixture_tarball" ]]; then
+  if "$attw_bin" "$fixture_tarball" --profile node16 >/dev/null 2>&1; then
+    fail "arethetypeswrong did not flag the mismatched fixture; the check is not effective"
+  fi
+fi
+echo "  ok"
+
 if (( FAST )); then
   printf '\n\033[32m✔ verify --fast passed\033[0m (tests skipped)\n'
   exit 0

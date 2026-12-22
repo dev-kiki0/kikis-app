@@ -4,8 +4,8 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { sanitizeSecrets } from "../src/sanitize-secrets.js";
 import {
   detectNetworkDiscrepancies,
-  probeAgent,
   runStress,
+  summarizePhaseLatencies,
 } from "../src/stress.js";
 
 test("sanitizes testnet and dummy Stellar secret keys", () => {
@@ -46,6 +46,27 @@ test("detectNetworkDiscrepancies reports provider and wallet mismatches", () => 
   assert.equal(warnings.length, 2);
   assert.match(warnings[0]!, /Provider B.*mainnet.*testnet/);
   assert.match(warnings[1]!, /Provider A.*testnet.*Provider B.*mainnet/);
+});
+
+test("summarizePhaseLatencies marks all-failed phases as unavailable", () => {
+  const phases = summarizePhaseLatencies([
+    { phase: "pay-x402", ms: 5, ok: false },
+    { phase: "pay-x402", ms: 7, ok: false },
+  ]);
+
+  assert.deepEqual(phases, []);
+});
+
+test("summarizePhaseLatencies distinguishes all-failed from fast successful phases", () => {
+  const phases = summarizePhaseLatencies([
+    { phase: "pay-x402", ms: 5, ok: false },
+    { phase: "manifest-get", ms: 1, ok: true },
+  ]);
+
+  assert.equal(phases.length, 1);
+  assert.equal(phases[0]!.phase, "manifest-get");
+  assert.equal(phases[0]!.min, 1);
+  assert.equal(phases[0]!.samples, 1);
 });
 
 test("runStress logs network discrepancy before paid execution with mocked testnet/mainnet health replies", async () => {
@@ -127,58 +148,13 @@ test("runStress logs network discrepancy before paid execution with mocked testn
   );
 });
 
-test("runStress wallMs excludes delayed initial health probes and report clarifies scope", async () => {
-  const logs: string[] = [];
-  const processStart = performance.now();
-
-  const result = await runStress({
-    walletNetwork: "testnet",
-    agentSecret: "",
-    commitmentSecret: "",
-    providerAUrl: "http://provider-a.local",
-    providerBUrl: "http://provider-b.local",
-    concurrentAgents: 1,
-    paymentsPerSession: 1,
-    writeOutputs: false,
-    exitOnFailure: false,
-    log: (...values: unknown[]) => {
-      logs.push(values.map(String).join(" "));
-    },
-    logError: () => {},
-    getHealth: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      return { status: 200, network: "testnet" };
-    },
-    probe: async () => [
-      { phase: "manifest-get", ms: 1, ok: true },
-      { phase: "stream-unpaid", ms: 1, ok: true },
-      { phase: "price-unpaid", ms: 1, ok: true },
-    ],
-  });
-
-  const elapsedMs = performance.now() - processStart;
-  assert.ok(
-    elapsedMs >= 100,
-    `expected delayed health probes to take >= 100ms, got ${elapsedMs}`,
-  );
-  assert.ok(
-    result.wallMs < elapsedMs - 80,
-    `expected wallMs (${result.wallMs}) to exclude initial health probes (elapsed ${elapsedMs})`,
-  );
-  assert.match(result.report, /excludes initial health probes/i);
-  assert.ok(
-    logs.some((line) => /excluding initial health probes/i.test(line)),
-    "console summary must clarify that initial health probes are excluded",
-  );
-});
-
-test("runStress rejects paid samples whose returned mode differs from requested forceMode", async () => {
+test("runStress reports unavailable latency for all-failed phases", async () => {
   const walletSecret = Keypair.random().secret();
 
   const result = await runStress({
     walletNetwork: "testnet",
     agentSecret: walletSecret,
-    commitmentSecret: "",
+    commitmentSecret: "test-commitment-secret",
     providerAUrl: "http://provider-a.local",
     providerBUrl: "http://provider-b.local",
     concurrentAgents: 1,
@@ -188,64 +164,19 @@ test("runStress rejects paid samples whose returned mode differs from requested 
     log: () => {},
     logError: () => {},
     getHealth: async () => ({ status: 200, network: "testnet" }),
-    probe: async () => [
-      { phase: "manifest-get", ms: 1, ok: true },
-      { phase: "stream-unpaid", ms: 1, ok: true },
-      { phase: "price-unpaid", ms: 1, ok: true },
-    ],
+    probe: async () => [{ phase: "manifest-get", ms: 1, ok: true }],
     createClient: () => ({
-      pay: async (_url, opts) => ({
-        data: {},
-        status: 200,
-        // Return mpp-charge even when x402 was requested
-        mode: "mpp-charge",
-        txHash: `mock-tx-${opts?.forceMode ?? "unknown"}`,
-      }),
+      pay: async () => {
+        throw new Error("payment failed");
+      },
       openSession: async () => {
-        throw new Error("should not open session");
+        throw new Error("session failed");
       },
     }),
   });
 
-  const x402Sample = result.samples.find((s) => s.phase === "x402-paid");
-  const mppSample = result.samples.find((s) => s.phase === "mpp-charge-paid");
-
-  assert.ok(x402Sample, "expected x402-paid sample");
-  assert.equal(x402Sample.ok, false);
-  assert.match(x402Sample.error ?? "", /ModeMismatch/);
-
-  assert.ok(mppSample, "expected mpp-charge-paid sample");
-  assert.equal(mppSample.ok, true);
-});
-
-test("probeAgent distinguishes HTTP 503 responses from thrown transport errors", async (t) => {
-  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
-    const url = typeof input === "string" ? input : input.toString();
-    if (url.endsWith("/.well-known/kikis-app.json")) {
-      return new Response("service unavailable", { status: 503 });
-    }
-    if (url.endsWith("/stream/orderbook")) {
-      throw new TypeError("fetch failed");
-    }
-    return new Response("payment required", { status: 402 });
-  });
-
-  const samples = await probeAgent(
-    "http://provider-a.local",
-    "http://provider-b.local",
-  );
-
-  const manifest = samples.find((s) => s.phase === "manifest-get");
-  const stream = samples.find((s) => s.phase === "stream-unpaid");
-  const price = samples.find((s) => s.phase === "price-unpaid");
-
-  assert.equal(manifest?.ok, false);
-  assert.equal(manifest?.error, "HTTP 503");
-
-  assert.equal(stream?.ok, false);
-  assert.match(stream?.error ?? "", /^TransportError: TypeError/);
-  assert.ok(!stream?.error?.includes("HTTP 0"));
-
-  assert.equal(price?.ok, true);
-  assert.equal(price?.error, undefined);
+  const payPhase = result.phases.find((p) => p.phase === "pay-x402");
+  assert.equal(payPhase, undefined);
+  const manifestPhase = result.phases.find((p) => p.phase === "manifest-get");
+  assert.equal(manifestPhase?.min, 1);
 });

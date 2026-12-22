@@ -73,3 +73,21 @@ export function createRegistrationThrottle(
     },
   }
 }
+
+/**
+ * Local fixture used by the e2e preflight smoke check: a manifest that carries
+ * a nonempty signature but is incompatible with the SDK manifest parser.
+ */
+export const INVALID_SIGNED_MANIFEST_FIXTURE = {
+  'kikis-app': '1.0',
+  name: 'Invalid Signed Manifest Fixture',
+  description: 'Nonempty signature but missing required SDK manifest fields',
+  modes: ['x402'],
+  network: 'testnet',
+  asset: 'USDC',
+  asset_contract: TESTNET_USDC_CONTRACT,
+  payee: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+  pricing: {},
+  endpoints: {},
+  signature: 'nonempty-signature',
+} as const

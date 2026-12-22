@@ -31,7 +31,15 @@ jobs:
           current_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           echo "current default-branch commit: ${current_sha:0:8}"
 
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=20")
+          if ! runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=20"); then
+            echo "::error::Failed to look up Release workflow runs for ${current_sha:0:8} — the GitHub API request did not succeed; no release conclusion can be reported."
+            exit 1
+          fi
+
+          if ! echo "$runs" | jq -e '.workflow_runs | type == "array"' >/dev/null 2>&1; then
+            echo "::error::Failed to look up Release workflow runs for ${current_sha:0:8} — the API response did not contain a usable workflow_runs list; no release conclusion can be reported."
+            exit 1
+          fi
 
           # A completed successful run for the current commit satisfies the check.
           success_url=$(echo "$runs" | jq -r --arg sha "$current_sha" '

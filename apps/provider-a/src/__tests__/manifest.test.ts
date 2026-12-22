@@ -46,6 +46,26 @@ describe('provider-a manifest', () => {
     assert.equal(valid, true, JSON.stringify(validate.errors, null, 2))
   })
 
+  it('rejects an SDK-incompatible manifest with a nonempty signature', () => {
+    // #given
+    const manifest = {
+      ...buildManifest({
+        network: 'testnet',
+        payee: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+        assetContract: TESTNET_USDC_CONTRACT,
+      }),
+      signature: 'nonempty-but-invalid-signature',
+      pricing: {},
+    }
+
+    // #when
+    const valid = validate(manifest)
+
+    // #then
+    assert.equal(valid, false)
+    assert.ok(validate.errors && validate.errors.length > 0)
+  })
+
   it('points the x402 facilitator at the testnet path only on testnet', () => {
     // #given
     const testnet = buildManifest({

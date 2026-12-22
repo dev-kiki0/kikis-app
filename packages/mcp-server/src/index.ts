@@ -86,12 +86,26 @@ const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_KEY
 
 // Per-tool execution timeout (default 30s). Overridable via env for operators.
+// KIKIS_APP_TOOL_TIMEOUT_MS is expressed in milliseconds; non-numeric or
+// non-positive values fall back to the 30_000ms default.
+// Node timers only support delays up to the signed 32-bit integer limit; any
+// larger value overflows and fires immediately, so reject it at startup.
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000
-const parsedToolTimeout = Number(process.env.KIKIS_APP_TOOL_TIMEOUT_MS)
-const TOOL_TIMEOUT_MS =
-  Number.isFinite(parsedToolTimeout) && parsedToolTimeout > 0
-    ? parsedToolTimeout
-    : DEFAULT_TOOL_TIMEOUT_MS
+const MAX_TOOL_TIMEOUT_MS = 2_147_483_647
+
+function resolveToolTimeout(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return DEFAULT_TOOL_TIMEOUT_MS
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed) || parsed <= 0 || parsed > MAX_TOOL_TIMEOUT_MS) {
+    console.error(
+      `Error: KIKIS_APP_TOOL_TIMEOUT_MS must be a positive integer between 1 and ${MAX_TOOL_TIMEOUT_MS} (got "${raw}")`
+    )
+    process.exit(1)
+  }
+  return parsed
+}
+
+const TOOL_TIMEOUT_MS = resolveToolTimeout(process.env.KIKIS_APP_TOOL_TIMEOUT_MS)
 
 if (process.env.SUPABASE_SERVICE_KEY) {
   console.warn('WARNING: Using SUPABASE_SERVICE_KEY bypasses RLS. Use an anon key for list_providers (anon + public_read_providers RLS is sufficient).')
@@ -108,6 +122,21 @@ if (!KIKIS_APP_DAILY_CAP) {
   process.exit(1)
 }
 
+// Spend store path.
+//
+// The default path is derived only from the home directory, so every MCP
+// process running under the same user — regardless of wallet or network —
+// resolves to the same file:
+//
+//   testnet wallet A -> ~/.kikis-app/spend.json
+//   mainnet wallet B -> ~/.kikis-app/spend.json
+//
+// Those processes therefore share one daily spend accumulator. If you want
+// independent accumulators per environment, set KIKIS_APP_SPEND_STORE_PATH
+// explicitly for each one, e.g.:
+//
+//   KIKIS_APP_SPEND_STORE_PATH=~/.kikis-app/spend-testnet.json
+//   KIKIS_APP_SPEND_STORE_PATH=~/.kikis-app/spend-mainnet.json
 const spendStorePath = process.env.KIKIS_APP_SPEND_STORE_PATH || path.join(os.homedir(), '.kikis-app', 'spend.json')
 
 // Initialize KikisApp client
@@ -201,60 +230,77 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     }, TOOL_TIMEOUT_MS)
   })
 
-  const runTool = async () => {
+  try {
+    let result: unknown
+
     switch (name) {
       case 'pay_for_data':
-        return await handlePayForData(args as unknown as PayForDataArgs, deps)
-
+        result = await Promise.race([
+          handlePayForData(deps, args as unknown as PayForDataArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'open_session':
-        return await handleOpenSession(args as unknown as OpenSessionArgs, deps, COMMITMENT_SECRET)
-
+        result = await Promise.race([
+          handleOpenSession(deps, args as unknown as OpenSessionArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'stream_session':
-        return await handleStreamSession(args as unknown as StreamSessionArgs, deps)
-
+        result = await Promise.race([
+          handleStreamSession(deps, args as unknown as StreamSessionArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'close_session':
-        return await handleCloseSession(args as unknown as CloseSessionArgs, deps)
-
+        result = await Promise.race([
+          handleCloseSession(deps, args as unknown as CloseSessionArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'check_balance':
-        return await handleCheckBalance(args as unknown as CheckBalanceArgs, deps)
-
+        result = await Promise.race([
+          handleCheckBalance(deps, args as unknown as CheckBalanceArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'list_providers':
-        return await handleListProviders(args as unknown as ListProvidersArgs, deps)
-
+        result = await Promise.race([
+          handleListProviders(deps, args as unknown as ListProvidersArgs, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'check_spend_cap':
-        return await handleCheckSpendCap(deps)
-
+        result = await Promise.race([
+          handleCheckSpendCap(deps, controller.signal),
+          timeoutPromise,
+        ])
+        break
       case 'check_vault_status':
-      case 'get_vault_status':
-        return await handleCheckVaultStatus(deps)
-
+        result = await Promise.race([
+          handleCheckVaultStatus(deps, controller.signal),
+          timeoutPromise,
+        ])
+        break
       default:
-        throw new Error(`Unknown tool: ${name}`)
+        return {
+          content: [{ type: 'text', text: `Unknown tool: ${name}` }],
+          isError: true,
+        }
     }
-  }
 
-  try {
-    return await Promise.race([runTool(), timeoutPromise])
-  } catch (error) {
     return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          }, null, 2),
-        },
-      ],
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return {
+      content: [{ type: 'text', text: `Error: ${message}` }],
       isError: true,
     }
   } finally {
-    if (timeoutHandle !== undefined) {
-      clearTimeout(timeoutHandle)
-    }
-    if (requestId !== undefined) {
-      inFlightTools.delete(requestId)
-    }
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+    if (requestId !== undefined) inFlightTools.delete(requestId)
   }
 })
 
@@ -262,10 +308,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
 async function main() {
   const transport = new StdioServerTransport()
   await server.connect(transport)
-  console.error('@kikis-app/mcp-server running on stdio')
+  console.error(`@kikis-app/mcp-server v${VERSION} running on stdio`)
 }
 
 main().catch((error) => {
-  console.error('Server error:', error)
+  console.error('Fatal error:', error)
   process.exit(1)
 })

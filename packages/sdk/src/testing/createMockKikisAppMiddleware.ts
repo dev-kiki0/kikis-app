@@ -83,6 +83,9 @@ const DEFAULT_CHANNEL_ID = 'CCK4XOW3YKQUEZFONUTINKMSNW7SNMRQZURME5U3UP7E6WNGK7UH
  */
 const DEFAULT_PAYER = 'GAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCF6M'
 
+/** Stellar decimal precision: 7 fractional digits (stroops). */
+const STELLAR_DECIMALS = 7
+
 /** Format a scaled (×1e7) BigInt as a 7-decimal string — mirrors the real handler. */
 function format7(scaled: bigint): string {
   const negative = scaled < 0n
@@ -95,7 +98,12 @@ function format7(scaled: bigint): string {
 /** Parse a decimal string into a ×1e7-scaled BigInt. */
 function toScaled(decimal: string): bigint {
   const [whole, frac = ''] = decimal.split('.')
-  const fracPadded = (frac + '0000000').slice(0, 7)
+  if (frac.length > STELLAR_DECIMALS) {
+    throw new RangeError(
+      `mock kikis-app: rate exceeds Stellar decimal precision (max ${STELLAR_DECIMALS} fractional digits), received ${JSON.stringify(decimal)}`,
+    )
+  }
+  const fracPadded = frac.padEnd(STELLAR_DECIMALS, '0')
   return BigInt(whole + fracPadded)
 }
 
@@ -189,11 +197,6 @@ export async function runMockSettlement(
  * @example
  * ```ts
  * import express from 'express'
- * import request from 'supertest'
- * import { createMockKikisAppMiddleware } from '@kikis-app/kikis-app/testing'
- *
- * const onSettled = vi.fn()
- * const app = express()
- * app.use('/price', createMockKikis
+ * import request from 
 
-/* … truncated 1002 chars — edit only what you need near the top … */
+/* … truncated 256 chars — edit only what you need near the top … */

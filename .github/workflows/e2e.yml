@@ -103,10 +103,21 @@ jobs:
             sleep 2
           done
 
-          curl --fail --silent http://localhost:8801/.well-known/kikis-app.json \
-            | jq -e '.signature | type == "string" and length > 0' >/dev/null
-          curl --fail --silent http://localhost:8802/.well-known/kikis-app.json \
-            | jq -e '.signature | type == "string" and length > 0' >/dev/null
+          # Validate each provider manifest with the SDK parser before payments run.
+          # A nonempty signature alone is not enough: the manifest must be
+          # structurally compatible with the SDK's manifest schema.
+          validate_manifest() {
+            local url="$1"
+            local manifest_file
+            manifest_file=$(mktemp)
+            curl --fail --silent "$url/.well-known/kikis-app.json" -o "$manifest_file"
+            pnpm --filter @kikis-app/kikis-app exec node --input-type=module -e \
+              "import { readFileSync } from 'node:fs'; import { parseProviderManifest } from '@kikis-app/nulth-sdk'; const raw = readFileSync(process.argv[1], 'utf8'); const manifest = parseProviderManifest(JSON.parse(raw)); if (!manifest || typeof manifest.signature !== 'string' || manifest.signature.length === 0) { throw new Error('manifest signature missing'); }" \
+              "$manifest_file"
+            rm -f "$manifest_file"
+          }
+          validate_manifest http://localhost:8801
+          validate_manifest http://localhost:8802
           pnpm --filter agent test:e2e
 
       - name: Sanitize and retain provider logs

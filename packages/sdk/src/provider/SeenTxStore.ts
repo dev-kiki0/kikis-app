@@ -193,26 +193,20 @@ export class InMemorySeenTxStore implements SeenTxStore {
   private readonly map = new Map<string, SettlementRecord>()
   private readonly replayCounts = new Map<string, number>()
   private readonly order: string[] = []
+  private orderHead = 0
 
   constructor(maxEntriesOrOptions: number | InMemorySeenTxStoreOptions = 10_000) {
-    const options =
+    const options: InMemorySeenTxStoreOptions =
       typeof maxEntriesOrOptions === 'number'
         ? { maxEntries: maxEntriesOrOptions }
         : maxEntriesOrOptions
     this.maxEntries = options.maxEntries ?? 10_000
-
     if (options.warn !== false) {
-      const isServerless =
-        typeof globalThis.navigator !== 'undefined' &&
-        globalThis.navigator.userAgent === 'Cloudflare-Workers'
-      if (isServerless) {
-        resolveLogger(options.logger)(
-          'warn',
-          '[KikisApp] Using in-memory SeenTxStore: settlement deduplication is NOT durable ' +
-            'and resets on every isolate restart. Supply a SupabaseSeenTxStore (or other ' +
-            'durable SeenTxStore) for production safety.',
-        )
-      }
+      const logger = resolveLogger(options.logger)
+      logger(
+        'warn',
+        '[InMemorySeenTxStore] Using in-memory settlement cache; not durable across restarts or instances. Supply a persistent SeenTxStore in production.',
+      )
     }
   }
 
@@ -223,69 +217,29 @@ export class InMemorySeenTxStore implements SeenTxStore {
   }
 
   set(key: string, record: SettlementRecord): void {
-    if (!this.map.has(key)) {
-      this.order.push(key)
-      if (this.order.length > this.maxEntries) {
-        const evicted = this.order.shift()
-        if (evicted !== undefined) {
-          this.map.delete(evicted)
-          this.replayCounts.delete(evicted)
-        }
-      }
+    if (this.map.has(key)) {
+      this.map.set(key, record)
+      return
     }
     this.map.set(key, record)
+    this.order.push(key)
+    while (this.map.size > this.maxEntries && this.orderHead < this.order.length) {
+      const evicted = this.order[this.orderHead++]
+      if (evicted !== undefined) {
+        this.map.delete(evicted)
+        this.replayCounts.delete(evicted)
+      }
+    }
+    if (this.orderHead > 1024 && this.orderHead * 2 >= this.order.length) {
+      this.order.splice(0, this.orderHead)
+      this.orderHead = 0
+    }
   }
 
   claimReplay(key: string): number {
-    if (!this.map.has(key)) return Number.POSITIVE_INFINITY
+    if (!this.map.has(key)) return Infinity
     const next = (this.replayCounts.get(key) ?? 0) + 1
     this.replayCounts.set(key, next)
     return next
   }
-}
-
-/**
- * Cryptographic SHA-256 digest of `input`, returned as 64 hex chars.
- * Uses the Web Crypto API (`crypto.subtle.digest`) which is available
- * on all modern runtimes including Cloudflare Workers, Deno, Bun, and
- * Node.js — no `Buffer` or Node `crypto` module needed.
- */
-async function sha256Hex(input: string): Promise<string> {
-  const buf = new TextEncoder().encode(input)
-  const digest = await crypto.subtle.digest('SHA-256', buf)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-/**
- * Derive a collision-resistant idempotency key from the inbound
- * payment-bearing headers, scoped to the resource being paid for. Uses
- * SHA-256 instead of 32-bit FNV-1a (which has a 2^32 keyspace — birthday
- * collisions become likely well before the 10_000-entry default store is
- * full).
- *
- * x402 clients send the signed payment in `payment-signature` / `x-payment`;
- * mppx clients send it in `authorization` (the `Payment` scheme). A retry
- * resends byte-identical headers, so hashing the first present one yields a
- * stable key.
- *
- * The `scope` (method, path, amount, payTo) is hashed alongside the header so
- * a payment settled for one route can never replay against another route,
- * even when the same store is shared across routes. Returns `null` when no
- * payment header is present (nothing to dedupe — e.g. the initial 402
- * challenge request).
- */
-export async function paymentIdempotencyKey(
-  getHeader: (name: string) => string | undefined,
-  scope: SettlementScope,
-): Promise<string | null> {
-  const material =
-    getHeader('payment-signature') ??
-    getHeader('x-payment') ??
-    getHeader('authorization')
-  if (!material) return null
-  return sha256Hex(
-    [scope.method, scope.path, scope.amount, scope.payTo, material].join('\n'),
-  )
 }

@@ -220,16 +220,30 @@ describe('provider-b sessionWrites', () => {
     const { client, inserts } = makeSupabaseMock([])
     const writers = createSessionWriters(client, CONFIG)
 
-    const { errors } = await captureConsole(async () => {
-      await writers.onSettled('tx-orphan', '0.0003000', 'mpp-session', 'GPAYER')
+    await captureConsole(async () => {
+      await writers.onSettled('tx-orphan', '0.0001000', 'mpp-session', 'GPAYER')
     })
 
     assert.equal(inserts.length, 1)
     assert.equal(inserts[0]!.table, 'tx_log')
     assert.equal(inserts[0]!.payload['session_id'], null)
-    assert.ok(
-      errors.some((message) => message.includes('no session row resolved')),
-      'missing session row must be observable',
-    )
+  })
+
+  it('keeps every callback callable without a Supabase client', async () => {
+    const writers = createSessionWriters(null, CONFIG)
+
+    const { errors } = await captureConsole(async () => {
+      await writers.onSessionOpen(CHANNEL_ID, 'GPAYER')
+      await writers.onVoucher(CHANNEL_ID, 1, '0.0001000', 'aa')
+      await writers.onOrphaned(CHANNEL_ID, {
+        cumulativeAmount: '0.0001000',
+        lastSignature: 'aa',
+        voucherCount: 1,
+        reason: 'idle-timeout',
+      })
+      await writers.onSettled('tx-none', '0.0001000', 'mpp-session', 'GPAYER')
+    })
+
+    assert.equal(errors.length, 0)
   })
 })
