@@ -108,6 +108,21 @@ if (!KIKIS_APP_DAILY_CAP) {
   process.exit(1)
 }
 
+// Spend store path.
+//
+// The default path is derived only from the home directory, so every MCP
+// process running under the same user — regardless of wallet or network —
+// resolves to the same file:
+//
+//   testnet wallet A -> ~/.kikis-app/spend.json
+//   mainnet wallet B -> ~/.kikis-app/spend.json
+//
+// Those processes therefore share one daily spend accumulator. If you want
+// independent accumulators per environment, set KIKIS_APP_SPEND_STORE_PATH
+// explicitly for each one, e.g.:
+//
+//   KIKIS_APP_SPEND_STORE_PATH=~/.kikis-app/spend-testnet.json
+//   KIKIS_APP_SPEND_STORE_PATH=~/.kikis-app/spend-mainnet.json
 const spendStorePath = process.env.KIKIS_APP_SPEND_STORE_PATH || path.join(os.homedir(), '.kikis-app', 'spend.json')
 
 // Initialize KikisApp client
@@ -216,56 +231,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         return await handleCloseSession(args as unknown as CloseSessionArgs, deps)
 
       case 'check_balance':
-        return await handleCheckBalance(args as unknown as CheckBalanceArgs, deps)
+        return await handleCheckBalance(args as unknown as Ch
 
-      case 'list_providers':
-        return await handleListProviders(args as unknown as ListProvidersArgs, deps)
-
-      case 'check_spend_cap':
-        return await handleCheckSpendCap(deps)
-
-      case 'check_vault_status':
-      case 'get_vault_status':
-        return await handleCheckVaultStatus(deps)
-
-      default:
-        throw new Error(`Unknown tool: ${name}`)
-    }
-  }
-
-  try {
-    return await Promise.race([runTool(), timeoutPromise])
-  } catch (error) {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          }, null, 2),
-        },
-      ],
-      isError: true,
-    }
-  } finally {
-    if (timeoutHandle !== undefined) {
-      clearTimeout(timeoutHandle)
-    }
-    if (requestId !== undefined) {
-      inFlightTools.delete(requestId)
-    }
-  }
-})
-
-// Start server
-async function main() {
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  console.error('@kikis-app/mcp-server running on stdio')
-}
-
-main().catch((error) => {
-  console.error('Server error:', error)
-  process.exit(1)
-})
+/* … truncated 1212 chars — edit only what you need near the top … */

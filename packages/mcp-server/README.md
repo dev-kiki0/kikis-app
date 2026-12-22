@@ -55,9 +55,32 @@ SUPABASE_KEY="..."
 | `STELLAR_SECRET` | Yes | Stellar secret key (`S...`). Use a dedicated low-balance testnet key for safety. |
 | `STELLAR_NETWORK` | Yes | `testnet` or `mainnet`. |
 | `KIKIS_APP_DAILY_CAP` | Yes | Maximum daily spend in **USDC**, as a decimal string (e.g. `"1.00"`). The server exits with status 1 at startup if this is unset. |
+| `KIKIS_APP_SPEND_STORE_PATH` | No | Path to the spend accumulator file. Defaults to `~/.kikis-app/spend.json` (shared by every wallet and network under the same home directory). Set a distinct path per environment to keep independent accumulators. |
 | `COMMITMENT_SECRET` | No | Ed25519 secret for channel commitments (session mode). |
 | `SUPABASE_URL` | No | Provider registry URL. |
 | `SUPABASE_KEY` | No | Provider registry anon key (not the service-role key). |
+
+### Spend Store Path
+
+The spend accumulator path defaults to `~/.kikis-app/spend.json` for every wallet and network under one home directory. Two MCP processes running with different wallets or networks on the same machine therefore resolve to the **same** file:
+
+```
+# Process A: testnet wallet
+STELLAR_NETWORK=testnet  ->  ~/.kikis-app/spend.json
+
+# Process B: mainnet wallet
+STELLAR_NETWORK=mainnet  ->  ~/.kikis-app/spend.json
+```
+
+If you want independent accumulators per environment, set `KIKIS_APP_SPEND_STORE_PATH` explicitly for each process:
+
+```bash
+# Process A (testnet)
+KIKIS_APP_SPEND_STORE_PATH="$HOME/.kikis-app/spend-testnet.json"
+
+# Process B (mainnet)
+KIKIS_APP_SPEND_STORE_PATH="$HOME/.kikis-app/spend-mainnet.json"
+```
 
 ## Available Tools
 
@@ -161,6 +184,7 @@ If you prefer to supply the environment inline instead of via `KIKIS_APP_ENV_FIL
         "STELLAR_SECRET": "S...",
         "STELLAR_NETWORK": "testnet",
         "KIKIS_APP_DAILY_CAP": "1.00",
+        "KIKIS_APP_SPEND_STORE_PATH": "/Users/you/.kikis-app/spend-testnet.json",
         "COMMITMENT_SECRET": "S...",
         "SUPABASE_URL": "https://...",
         "SUPABASE_KEY": "..."
