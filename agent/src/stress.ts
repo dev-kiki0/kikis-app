@@ -151,14 +151,26 @@ export function stats(samples: Sample[], phase: Phase) {
   }
 }
 
-async function get(url: string): Promise<{ status: number; ms: number }> {
+type GetResult =
+  | { ok: true; status: number; ms: number }
+  | { ok: false; status: null; ms: number; error: string }
+
+async function get(url: string): Promise<GetResult> {
   const t0 = t()
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(15_000) })
-    return { status: r.status, ms: t() - t0 }
-  } catch {
-    return { status: 0, ms: t() - t0 }
+    return { ok: true, status: r.status, ms: t() - t0 }
+  } catch (err) {
+    return { ok: false, status: null, ms: t() - t0, error: errorName(err) }
   }
+}
+
+function probeSample(phase: Phase, r: GetResult, expectedStatus: number): Sample {
+  if (!r.ok) {
+    return sample(phase, r.ms, false, `TransportError: ${r.error}`)
+  }
+  const matched = r.status === expectedStatus
+  return sample(phase, r.ms, matched, matched ? undefined : `HTTP ${r.status}`)
 }
 
 export interface HealthStatus {

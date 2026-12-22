@@ -94,6 +94,27 @@ function orderBookCacheKey(network: 'testnet' | 'mainnet', pairId: number, limit
   return `${network}:${pairId}:${limit}`
 }
 
+function isOrderBookEntry(value: unknown): value is { price: string; amount: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const entry = value as Record<string, unknown>
+  return typeof entry.price === 'string' && typeof entry.amount === 'string'
+}
+
+function isValidOrderBookSnapshot(value: unknown): value is OrderBookSnapshot {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const obj = value as Record<string, unknown>
+  return (
+    Array.isArray(obj.asks) &&
+    obj.asks.every(isOrderBookEntry) &&
+    Array.isArray(obj.bids) &&
+    obj.bids.every(isOrderBookEntry)
+  )
+}
+
 function horizonOrderBookUrl(network: 'testnet' | 'mainnet', pairId: number, limit: number): string {
   const base = network === 'mainnet'
     ? 'https://horizon.stellar.org'
@@ -121,9 +142,12 @@ export async function getOrderBook(
       if (!res.ok) {
         throw new Error(`Horizon responded ${res.status}`)
       }
-      const data = (await res.json()) as OrderBookSnapshot
-      orderBookCache.set(key, { data, fetchedAt: Date.now() })
-      return data
+      const raw: unknown = await res.json()
+      if (!isValidOrderBookSnapshot(raw)) {
+        throw new Error('Malformed Horizon orderbook payload')
+      }
+      orderBookCache.set(key, { data: raw, fetchedAt: Date.now() })
+      return raw
     })()
     orderBookInFlight.set(key, inFlight)
     inFlight.finally(() => orderBookInFlight.delete(key)).catch(() => {})
