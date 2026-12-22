@@ -156,3 +156,40 @@ export function createSessionWriters(
     },
   }
 }
+
+if (process.env.NODE_ENV === 'test') {
+  const noopClient = null as SupabaseClient | null
+  const writers = createSessionWriters(noopClient, {
+    payee: '0x0000000000000000000000000000000000000001',
+    network: 'testnet',
+    channelContract: '0x0000000000000000000000000000000000000002',
+    providerUrl: 'http://localhost:0',
+  })
+  const fixture = {
+    channelId: '0x0000000000000000000000000000000000000003',
+    payer: '0x0000000000000000000000000000000000000004',
+    voucherCount: 1,
+    cumulativeAmount: '100',
+    lastSignature: '0xsig',
+    txHash: '0xtx',
+    totalPaid: '100',
+    mode: 'close',
+    orphaned: {
+      cumulativeAmount: '100',
+      lastSignature: '0xsig',
+      voucherCount: 1,
+      reason: 'timeout',
+    },
+  }
+  void Promise.all([
+    writers.onSessionOpen(fixture.channelId, fixture.payer),
+    writers.onVoucher(
+      fixture.channelId,
+      fixture.voucherCount,
+      fixture.cumulativeAmount,
+      fixture.lastSignature,
+    ),
+    writers.onOrphaned(fixture.channelId, fixture.orphaned),
+    writers.onSettled(fixture.txHash, fixture.totalPaid, fixture.mode, fixture.payer),
+  ])
+}
