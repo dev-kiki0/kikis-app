@@ -34,6 +34,13 @@ Non-secret environment variables (such as `STELLAR_NETWORK` and `PUBLIC_BASE_URL
 
 When `SUPABASE_URL` is configured, apply the database migrations in [supabase/migrations/](../supabase/migrations/) to your Supabase project. Note that `providers.base_url` has a global `UNIQUE` constraint across all networks (`supabase/migrations/001_init.sql`), so operators deploying both `testnet` and `mainnet` against the same registry must assign a distinct `PUBLIC_BASE_URL` per network (see [docs/MAINNET_DEPLOYMENT.md](MAINNET_DEPLOYMENT.md#provider-registry-providers-table-url-uniqueness-across-networks)).
 
+### Settlement cache and persistence (Provider A)
+
+Provider A's payment middleware relies on a `SeenTxStore` to deduplicate retried settlement requests:
+
+- **With Supabase (`SupabaseSeenTxStore`)**: When `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`) are configured and the middleware is wired to `SupabaseSeenTxStore` (with migrations `003_settlement_idempotency` and `006_settlement_replay_limit` applied), settlement idempotency records are persisted in Postgres with read-your-writes consistency across all Cloudflare Worker isolates. A retried payment that lands on a different isolate or after an isolate restart is still recognized and replayed rather than settled twice.
+- **Without Supabase (`InMemorySeenTxStore` fallback)**: When Supabase is omitted — or when `apps/provider-a/src/worker.ts` constructs `createPaymentMiddleware` without an explicit `seenTxStore` — the middleware falls back to `InMemorySeenTxStore`. This cache is **isolate-local and non-durable**: entries live only in the memory of the current Worker isolate (FIFO-bounded to 10,000 entries) and are lost on isolate restart, cold start, or when a retry is routed to a different isolate. Use the in-memory fallback only for local development or testnet demos; production and mainnet deployments should configure Supabase (`SupabaseSeenTxStore`) or another durable `SeenTxStore`.
+
 ### Scheduled triggers
 
 Provider B registers a `*/15 * * * *` cron trigger in its `wrangler.jsonc`. When deployed, Cloudflare Workers triggers this schedule every 15 minutes to forward periodic settlement reconciliation to the `ChannelSession` Durable Object.

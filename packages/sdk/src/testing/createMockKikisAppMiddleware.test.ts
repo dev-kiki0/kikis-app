@@ -42,4 +42,14 @@ describe('createMockKikisAppMiddleware', () => {
     expect(amount).toBe('12345678901234567890.1234567')
     expect(seen).toEqual([['voucher-cb', '12345678901234567890.1234567']])
   })
+
+  it('rejects mock voucher rates beyond Stellar decimal precision', async () => {
+    const middleware = createMockKikisAppMiddleware({
+      voucherRates: { 'voucher-over': '1.12345678' },
+    })
+
+    await expect(middleware.getVoucherRate('voucher-over')).rejects.toThrow(
+      /exceeds Stellar decimal precision/,
+    )
+  })
 })

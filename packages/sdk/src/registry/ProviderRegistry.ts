@@ -28,7 +28,9 @@ export interface ProviderRegistryConfig {
     /**
      * Optional explicit network override. When omitted it is derived from the
      * Horizon URL: URLs containing `testnet` map to 'testnet', everything else
-     * defaults to 'mainnet'.
+     * defaults to 'mainnet'. Custom testnet hosts whose URL contains no
+     * network marker (e.g. `https://horizon.example.org`) must set this
+     * explicitly to 'testnet', otherwise they are treated as 'mainnet'.
      */
     network?: 'testnet' | 'mainnet'
     /**
@@ -50,6 +52,12 @@ interface SupabaseProviderRow {
   verified: boolean
 }
 
+/**
+ * Derive the registry network from a Horizon URL. Only URLs containing the
+ * `testnet` marker map to 'testnet'; every other URL — including custom
+ * testnet hosts without a network name — defaults to 'mainnet'. Pass
+ * `onChain.network` explicitly to override this inference.
+ */
 export function deriveNetwork(horizonUrl: string): 'testnet' | 'mainnet' {
   return horizonUrl.includes('testnet') ? 'testnet' : 'mainnet'
 }
@@ -69,6 +77,12 @@ export class ProviderRegistry {
     })
   }
 
+  /**
+   * List verified providers for the configured network.
+   *
+   * When querying Supabase, results are ordered deterministically by `name`
+   * ascending, then `base_url` ascending (unique), capped at 100 rows.
+   */
   async listProviders(): Promise<ProviderRecord[]> {
     const supabaseProviders = await this.trySupabase()
     if (supabaseProviders.length > 0) return supabaseProviders
@@ -84,6 +98,8 @@ export class ProviderRegistry {
         .select('name, description, base_url, modes, tags, network, payee, verified')
         .eq('verified', true)
         .eq('network', this.network)
+        .order('name', { ascending: true })
+        .order('base_url', { ascending: true })
         .limit(100)
 
       if (error) return []

@@ -81,6 +81,9 @@ describe('ProviderRegistry Supabase projection', () => {
       eq() {
         return builder
       },
+      order() {
+        return builder
+      },
       limit() {
         return builder
       },
@@ -133,6 +136,86 @@ describe('ProviderRegistry Supabase projection', () => {
         verified: true,
       },
     ])
+  })
+
+  it('orders deterministically by name then base_url when exceeding 100 verified records with tied names', async () => {
+    // Build 110 verified records sharing the same name (tied primary sort value)
+    // in reverse base_url order to verify the query orders them deterministically.
+    const rows = Array.from({ length: 110 }, (_, idx) => {
+      const num = String(110 - idx).padStart(3, '0')
+      return {
+        name: 'Shared Provider',
+        description: `Provider ${num}`,
+        base_url: `https://p${num}.example.com`,
+        modes: ['x402'],
+        tags: ['test'],
+        network: 'testnet',
+        payee: payeeKeypair.publicKey(),
+        verified: true,
+      }
+    })
+
+    const filters: Array<{ col: string; val: unknown }> = []
+    const orders: Array<{ col: string; ascending: boolean }> = []
+    let limitVal: number | undefined
+
+    const builder = {
+      select() {
+        return builder
+      },
+      eq(col: string, val: unknown) {
+        filters.push({ col, val })
+        return builder
+      },
+      order(col: string, opts?: { ascending?: boolean }) {
+        orders.push({ col, ascending: opts?.ascending ?? true })
+        return builder
+      },
+      limit(n: number) {
+        limitVal = n
+        return builder
+      },
+      then(resolve: (value: { data: unknown[]; error: null }) => unknown) {
+        let result = rows.filter((r) =>
+          filters.every((f) => (r as Record<string, unknown>)[f.col] === f.val),
+        )
+        result = [...result].sort((a, b) => {
+          for (const o of orders) {
+            const av = String((a as Record<string, unknown>)[o.col] ?? '')
+            const bv = String((b as Record<string, unknown>)[o.col] ?? '')
+            const cmp = av.localeCompare(bv)
+            if (cmp !== 0) return o.ascending ? cmp : -cmp
+          }
+          return 0
+        })
+        if (limitVal !== undefined) {
+          result = result.slice(0, limitVal)
+        }
+        return Promise.resolve({ data: result, error: null }).then(resolve)
+      },
+    }
+
+    const supabase = {
+      from() {
+        return builder
+      },
+    }
+
+    const registry = new ProviderRegistry({
+      supabase: supabase as never,
+      onChain: { horizonUrl: 'https://horizon-testnet.stellar.org', knownAccounts: [] },
+    })
+
+    const records = await registry.listProviders()
+
+    assert.equal(records.length, 100)
+    assert.deepEqual(orders, [
+      { col: 'name', ascending: true },
+      { col: 'base_url', ascending: true },
+    ])
+    assert.equal(limitVal, 100)
+    assert.equal(records[0]?.base_url, 'https://p001.example.com')
+    assert.equal(records[99]?.base_url, 'https://p100.example.com')
   })
 })
 

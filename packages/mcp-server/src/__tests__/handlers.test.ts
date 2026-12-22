@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { Keypair } from '@stellar/stellar-sdk'
@@ -371,6 +372,43 @@ describe('handleOpenSession', () => {
     assert.ok(sessions.has('CHAN1'))
   })
 
+  it('reports preflight phase and HTTP status when manifest endpoint returns 503 HTML', async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(503, 'Service Unavailable', { 'content-type': 'text/html' })
+      res.end('<html><body>503 Service Unavailable</body></html>')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = server.address()
+      assert.ok(addr && typeof addr === 'object')
+      const baseUrl = `http://127.0.0.1:${addr.port}`
+      let openCalled = false
+      const deps = baseDeps({
+        client: makeClient({
+          openSession: async () => {
+            openCalled = true
+            throw new Error('openSession should not be called on preflight failure')
+          },
+        }),
+      })
+      const result = await handleOpenSession(
+        { url: `${baseUrl}/stream`, initial_deposit: '1.0' },
+        deps,
+        'secret123',
+      )
+      assert.equal(result.isError, true)
+      assert.equal(openCalled, false)
+      const body = parseResult(result) as any
+      assert.equal(body.success, false)
+      assert.match(body.error, /preflight/i)
+      assert.match(body.error, /503/)
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      )
+    }
+  })
+
   it('reads min_deposit from mpp-session-ws when mpp-session is absent', async () => {
     const fakeManifest = {
       pricing: { 'mpp-session-ws': { min_deposit: '10.0' } },
@@ -704,6 +742,77 @@ describe('handleStreamSession', () => {
     assert.equal(result.isError, undefined)
   })
 
+  it('retains paid stream items and reports cleanup_error when iterator.return() rejects', async () => {
+    const stats = {
+      vouchersIssued: 1,
+      currentCumulative: '0.0001',
+      channelId: 'CHAN1',
+      openTxHash: null,
+    }
+    let idx = 0
+    const iterator = {
+      next: async () =>
+        idx++ === 0
+          ? { done: false, value: 'paid_msg_1' }
+          : { done: true, value: undefined },
+      return: async () => {
+        throw new Error('generator cleanup failed')
+      },
+    }
+    const fakeSession = {
+      stats: () => stats,
+      stream: () => ({ [Symbol.asyncIterator]: () => iterator }),
+    }
+    const sessions = new Map<string, any>([['CHAN1', fakeSession]])
+    const result = await handleStreamSession(
+      { channel_id: 'CHAN1', max_messages: 1 },
+      baseDeps({ openSessions: sessions }),
+    )
+    assert.equal(result.isError, true)
+    const body = parseResult(result) as any
+    assert.equal(body.success, false)
+    assert.equal(body.count, 1)
+    assert.deepEqual(body.messages, ['paid_msg_1'])
+    assert.equal(body.error, 'generator cleanup failed')
+    assert.equal(body.cleanup_error, 'generator cleanup failed')
+    assert.deepEqual(body.stats, stats)
+  })
+
+  it('retains paid stream items and both errors when stream and iterator.return() both reject', async () => {
+    const stats = {
+      vouchersIssued: 1,
+      currentCumulative: '0.0001',
+      channelId: 'CHAN1',
+      openTxHash: null,
+    }
+    let idx = 0
+    const iterator = {
+      next: async () => {
+        if (idx++ === 0) return { done: false, value: 'paid_msg_1' }
+        throw new Error('voucher_rejected')
+      },
+      return: async () => {
+        throw new Error('generator cleanup failed')
+      },
+    }
+    const fakeSession = {
+      stats: () => stats,
+      stream: () => ({ [Symbol.asyncIterator]: () => iterator }),
+    }
+    const sessions = new Map<string, any>([['CHAN1', fakeSession]])
+    const result = await handleStreamSession(
+      { channel_id: 'CHAN1', max_messages: 2 },
+      baseDeps({ openSessions: sessions }),
+    )
+    assert.equal(result.isError, true)
+    const body = parseResult(result) as any
+    assert.equal(body.success, false)
+    assert.equal(body.count, 1)
+    assert.deepEqual(body.messages, ['paid_msg_1'])
+    assert.equal(body.error, 'voucher_rejected')
+    assert.equal(body.cleanup_error, 'generator cleanup failed')
+  })
+
   for (const invalid of [0, -1, 2.5, 51]) {
     it(`rejects invalid max_messages ${invalid} without calling stream()`, async () => {
       let streamCalls = 0
@@ -951,6 +1060,7 @@ describe('handleCheckSpendCap', () => {
       daily_cap: '1.00',
       spent_today: '0.05',
       remaining: '0.95',
+      asset: 'USDC',
     })
   })
 
@@ -981,6 +1091,7 @@ describe('handleCheckSpendCap', () => {
         daily_cap: '1.00',
         spent_today: '0.05',
         remaining: '0.95',
+        asset: 'USDC',
       })
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -1003,6 +1114,35 @@ describe('handleCheckSpendCap', () => {
       daily_cap: '1.00',
       spent_today: '0.00',
       remaining: '1.00',
+      asset: 'USDC',
+    })
+  })
+
+  it('includes the configured USDC asset alongside spend cap amounts', async () => {
+    const store = new InMemorySpendStore({ warn: false })
+    const today = new Date().toISOString().slice(0, 10)
+    await store.write({
+      date: today,
+      totalMicros: '1250000',
+      endpoints: {},
+      pendingReserves: [],
+    })
+
+    const deps = baseDeps({
+      client: makeClient({
+        getSpendCap: () => ({ daily: '5.00', asset: 'USDC' }),
+        getSpendStore: () => store,
+      }),
+    })
+
+    const result = await handleCheckSpendCap(deps)
+    assert.equal(result.isError, undefined)
+    const body = parseResult(result) as any
+    assert.deepEqual(body, {
+      daily_cap: '5.00',
+      spent_today: '0.125',
+      remaining: '4.875',
+      asset: 'USDC',
     })
   })
 })

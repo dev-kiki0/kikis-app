@@ -193,83 +193,73 @@ export class FileSpendStore implements SpendStore {
    */
   async mutate(updateFn: SpendUpdater): Promise<void> {
     const release = await this.acquireLock()
+    let primaryError: unknown
     try {
-      const next = await updateFn(await this.read())
-      if (next) await this.write(next)
+      const current = await this.read()
+      const next = await updateFn(current)
+      if (next !== null && next !== undefined) {
+        await this.write(next)
+      }
+    } catch (err) {
+      primaryError = err
+      throw err
     } finally {
-      await release()
+      try {
+        await release()
+      } catch (releaseErr) {
+        if (primaryError !== undefined) {
+          // Preserve the original updater failure while surfacing the release
+          // failure alongside it, so neither is silently lost.
+          const combined = new Error(
+            `[FileSpendStore] Failed to release lock at ${this.lockPath} after an earlier error: ` +
+              `${(releaseErr as Error).message}`,
+            { cause: primaryError },
+          )
+          ;(combined as Error & { releaseError?: unknown }).releaseError = releaseErr
+          throw combined
+        }
+        throw releaseErr
+      }
     }
   }
 
-  /** Acquire `<filePath>.lock`; resolves to a function that releases it. */
   private async acquireLock(): Promise<() => Promise<void>> {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true })
-    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`
     const deadline = Date.now() + this.lockTimeoutMs
-    let attempt = 0
+    let delay = this.retryBaseDelayMs
 
     for (;;) {
       try {
-        const handle = await fs.open(this.lockPath, 'wx')
-        try {
-          await handle.writeFile(token, 'utf-8')
-        } finally {
-          await handle.close()
+        const handle = await fs.open(this.lockPath, 'wx', 0o600)
+        await handle.close()
+        return async () => {
+          await fs.rm(this.lockPath, { force: true })
         }
-        return () => this.releaseLock(token)
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw err
+        }
+
+        // Reclaim a lock left behind by a crashed process.
+        try {
+          const stat = await fs.stat(this.lockPath)
+          if (Date.now() - stat.mtimeMs > this.staleLockMs) {
+            await fs.rm(this.lockPath, { force: true })
+            continue
+          }
+        } catch {
+          // Lock vanished between open and stat — retry immediately.
+          continue
+        }
+
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `[FileSpendStore] Timed out after ${this.lockTimeoutMs}ms waiting for lock at ${this.lockPath}`,
+          )
+        }
+
+        await sleep(delay)
+        delay = Math.min(delay * 2, this.retryMaxDelayMs)
       }
-
-      if (await this.reclaimIfStale()) continue
-
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `[FileSpendStore] Timed out after ${this.lockTimeoutMs}ms waiting for lock ${this.lockPath}`,
-        )
-      }
-      const cap = Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * 2 ** attempt++)
-      await sleep(Math.floor(Math.random() * cap) + 1)
-    }
-  }
-
-  /**
-   * Remove the lock if it was abandoned by a crashed holder. Returns true when
-   * the caller should retry acquisition immediately.
-   */
-  private async reclaimIfStale(): Promise<boolean> {
-    let mtimeMs: number
-    try {
-      mtimeMs = (await fs.stat(this.lockPath)).mtimeMs
-    } catch (err) {
-      // Released between our open() and stat() — retry right away.
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true
-      throw err
-    }
-    if (Date.now() - mtimeMs <= this.staleLockMs) return false
-
-    // Rename (atomic) rather than unlink so that when two waiters race to
-    // reclaim the same stale lock only one wins; the loser sees ENOENT and
-    // simply retries acquisition instead of deleting the winner's new lock.
-    const graveyard = `${this.lockPath}.${process.pid}.${Math.random().toString(36).slice(2)}.stale`
-    try {
-      await fs.rename(this.lockPath, graveyard)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true
-      throw err
-    }
-    await fs.rm(graveyard, { force: true }).catch(() => {})
-    return true
-  }
-
-  private async releaseLock(token: string): Promise<void> {
-    try {
-      // Only delete a lock we still own — if ours was reclaimed as stale,
-      // the file now belongs to another holder.
-      const current = await fs.readFile(this.lockPath, 'utf-8')
-      if (current === token) await fs.rm(this.lockPath, { force: true })
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     }
   }
 }

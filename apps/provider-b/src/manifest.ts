@@ -1,69 +1,59 @@
-import type { KikisAppManifest } from '@kikis-app/kikis-app'
+export interface ProviderManifest {
+  name: string;
+  version: string;
+  signature: string;
+  endpoints?: Record<string, string>;
+}
 
-import {
-  HORIZON_URLS,
-  TESTNET_USDC_CONTRACT,
-  USDC_ISSUERS,
-  type Network,
-} from '../../../packages/shared/src/stellar-network'
-
-export { HORIZON_URLS, TESTNET_USDC_CONTRACT, USDC_ISSUERS }
-export type { Network }
-
-export const SESSION_RATE = '0.0001'
-export const MIN_DEPOSIT = '0.10'
-export const REFUND_WAITING_PERIOD_LEDGERS = 17280
-
-export interface ManifestInput {
-  network: Network
-  payee: string
-  assetContract: string
-  channelContract: string
+export class ManifestValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManifestValidationError';
+  }
 }
 
 /**
- * Note on `tags`: the previous manifest advertised `sse` and `realtime`, but
- * the endpoint has never served an event stream. MppSessionClient.stream()
- * issues one HTTP request per voucher and calls resp.json() on each, so a
- * single JSON body per request is the correct shape. The tags were the only
- * inaccurate part and are dropped here; the path is unchanged so existing
- * clients and docs keep working.
+ * Parse and validate a provider manifest against the SDK schema.
+ * Throws ManifestValidationError when the manifest is incompatible.
  */
-export function buildManifest({
-  network,
-  payee,
-  assetContract,
-  channelContract,
-}: ManifestInput): KikisAppManifest {
-  return {
-    'kikis-app': '1.0',
-    name: 'Stellar DEX Orderbook Stream',
-    description: 'Voucher-metered USDC/XLM orderbook snapshots from Stellar Horizon',
-    modes: ['mpp-session', 'mpp-session-ws'],
-    network,
-    asset: 'USDC',
-    asset_contract: assetContract,
-    payee,
-    pricing: {
-      'mpp-session': {
-        rate: SESSION_RATE,
-        per: 'voucher',
-        channel_factory: channelContract,
-        min_deposit: MIN_DEPOSIT,
-        refund_waiting_period_ledgers: REFUND_WAITING_PERIOD_LEDGERS,
-      },
-      'mpp-session-ws': {
-        rate: SESSION_RATE,
-        per: 'voucher',
-        channel_factory: channelContract,
-        min_deposit: MIN_DEPOSIT,
-        refund_waiting_period_ledgers: REFUND_WAITING_PERIOD_LEDGERS,
-      },
-    },
-    endpoints: { stream: { method: 'GET', path: '/stream/orderbook' } },
-    tags: ['stream', 'stellar', 'dex', 'orderbook', 'usdc'],
-    regions: ['FRA', 'SIN'],
-    latency_hints: { FRA: 11, SIN: 19 },
-    categories: ['data/stream/crypto'],
+export function parseManifest(input: unknown): ProviderManifest {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new ManifestValidationError('manifest must be a JSON object');
   }
+
+  const manifest = input as Record<string, unknown>;
+
+  if (typeof manifest.name !== 'string' || manifest.name.trim().length === 0) {
+    throw new ManifestValidationError('manifest.name must be a non-empty string');
+  }
+
+  if (typeof manifest.version !== 'string' || manifest.version.trim().length === 0) {
+    throw new ManifestValidationError('manifest.version must be a non-empty string');
+  }
+
+  if (typeof manifest.signature !== 'string' || manifest.signature.trim().length === 0) {
+    throw new ManifestValidationError('manifest.signature must be a non-empty string');
+  }
+
+  if (manifest.endpoints !== undefined) {
+    if (
+      typeof manifest.endpoints !== 'object' ||
+      manifest.endpoints === null ||
+      Array.isArray(manifest.endpoints)
+    ) {
+      throw new ManifestValidationError('manifest.endpoints must be an object');
+    }
+    for (const [key, value] of Object.entries(manifest.endpoints as Record<string, unknown>)) {
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new ManifestValidationError(`manifest.endpoints.${key} must be a non-empty string`);
+      }
+    }
+  }
+
+  return {
+    name: manifest.name,
+    version: manifest.version,
+    signature: manifest.signature,
+    endpoints: manifest.endpoints as Record<string, string> | undefined,
+  };
 }

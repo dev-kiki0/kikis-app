@@ -98,6 +98,13 @@ jobs:
         run: |
           npx --yes @arethetypeswrong/cli@0.18.5 --pack packages/nulth-sdk
           npx --yes @arethetypeswrong/cli@0.18.5 --pack packages/sdk
+      # Local package-resolution check for published declarations (#368).
+      # Mirrors the arethetypeswrong invocation above so a packaged declaration
+      # resolution mismatch is caught before push, not only in CI.
+      - name: Check local package resolution (arethetypeswrong)
+        run: |
+          npx --yes @arethetypeswrong/cli@0.18.5 --pack packages/nulth-sdk
+          npx --yes @arethetypeswrong/cli@0.18.5 --pack packages/sdk
 
   typecheck:
     runs-on: ubuntu-latest

@@ -25,7 +25,8 @@ export type KikisAppLogFields = Record<string, unknown>
  * Consumer-supplied log sink.
  *
  * `fields` carries the structured payload (the error, the channel id, …) that
- * a bare string would drop at the boundary.
+ * a bare string would drop at the boundary. Injected sinks receive the
+ * original field names, e.g. `{ channelId: 'abc', error: err }`.
  */
 export type KikisAppLogger = (
   level: KikisAppLogLevel,
@@ -37,6 +38,15 @@ export type KikisAppLogger = (
  * Default logger that forwards to the console at the matching level. Field
  * values are spread as additional console arguments so `console.error(msg, err)`
  * spies (and existing log shippers) keep seeing the raw error object.
+ *
+ * Note the payload shape differs from an injected sink: the console logger
+ * forwards only the field *values* as positional arguments (dropping the
+ * field names), whereas an injected {@link KikisAppLogger} receives the
+ * original named fields. For example, given
+ * `fields = { channelId: 'abc', error: err }`:
+ *
+ * - console logger: `console.error(message, 'abc', err)`
+ * - injected sink: `sink('error', message, { channelId: 'abc', error: err })`
  */
 export function createConsoleLogger(): KikisAppLogger {
   return (level, message, fields) => {

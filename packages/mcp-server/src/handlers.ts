@@ -86,7 +86,12 @@ export interface HandlerDeps {
    * Optional: override the fetch used by open_session's min_deposit preflight.
    * When omitted the global fetch is used.
    */
-  fetchManifest?: (url: string) => Promise<{ json: () => Promise<unknown> }>
+  fetchManifest?: (url: string) => Promise<{
+    ok?: boolean
+    status?: number
+    statusText?: string
+    json: () => Promise<unknown>
+  }>
   /**
    * Optional: override ledger sequence fetching for testing check_vault_status.
    */
@@ -284,6 +289,17 @@ export async function handleOpenSession(
 
     const fetcher = fetchManifest ?? ((u: string) => fetch(u))
     const manifestResponse = await fetcher(manifestUrl)
+    if (
+      manifestResponse.ok === false ||
+      (typeof manifestResponse.status === 'number' &&
+        (manifestResponse.status < 200 || manifestResponse.status >= 300))
+    ) {
+      const statusPart =
+        typeof manifestResponse.status === 'number'
+          ? `HTTP ${manifestResponse.status}${manifestResponse.statusText ? ` ${manifestResponse.statusText}` : ''}`
+          : 'non-OK HTTP response'
+      return err(`Deposit preflight failed: ${statusPart} from ${manifestUrl}`)
+    }
     const manifest = (await manifestResponse.json()) as {
       pricing?: Record<string, { min_deposit?: string }>
     }
@@ -356,6 +372,8 @@ export async function handleStreamSession(
   const limit = max_messages ?? 1
   const messages: unknown[] = []
   const iterator = session.stream()[Symbol.asyncIterator]()
+  let streamError: unknown = null
+  let hasStreamError = false
 
   try {
     for (let i = 0; i < limit; i++) {
@@ -364,31 +382,45 @@ export async function handleStreamSession(
       messages.push(value)
     }
   } catch (error) {
+    streamError = error
+    hasStreamError = true
+  }
+
+  let cleanupError: unknown = null
+  let hasCleanupError = false
+  try {
+    // Close the generator created for this call so it does not linger.
+    await iterator.return?.()
+  } catch (error) {
+    cleanupError = error
+    hasCleanupError = true
+  }
+
+  if (hasStreamError || hasCleanupError) {
     // Return the already-paid messages rather than losing them. Do not rethrow:
     // the dispatcher's catch would drop the batch and the spend it represents.
+    const primaryError = hasStreamError ? streamError : cleanupError
+    const payload: Record<string, unknown> = {
+      success: false,
+      error: primaryError instanceof Error ? primaryError.message : String(primaryError),
+      channel_id,
+      count: messages.length,
+      messages,
+      stats: session.stats?.(),
+    }
+    if (hasCleanupError) {
+      payload.cleanup_error =
+        cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+    }
     return {
       content: [
         {
           type: 'text',
-          text: JSON.stringify(
-            {
-              success: false,
-              error: error instanceof Error ? error.message : String(error),
-              channel_id,
-              count: messages.length,
-              messages,
-              stats: session.stats(),
-            },
-            null,
-            2,
-          ),
+          text: JSON.stringify(payload, null, 2),
         },
       ],
       isError: true,
     }
-  } finally {
-    // Close the generator created for this call so it does not linger.
-    await iterator.return?.()
   }
 
   return ok({
@@ -615,6 +647,7 @@ export async function handleCheckSpendCap(deps: HandlerDeps): Promise<ToolResult
   const { client } = deps
   const spendCap = client.getSpendCap?.()
   const dailyCap = spendCap?.daily ?? '0'
+  const asset = spendCap?.asset ?? 'USDC'
   const decimals = spendCap?.decimals ?? 7
 
   const today = new Date().toISOString().slice(0, 10)
@@ -637,6 +670,7 @@ export async function handleCheckSpendCap(deps: HandlerDeps): Promise<ToolResult
     daily_cap: dailyCap,
     spent_today: spentTodayStr,
     remaining: remainingStr,
+    asset,
   })
 }
 
