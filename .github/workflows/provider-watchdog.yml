@@ -35,6 +35,10 @@ jobs:
           set -uo pipefail
 
           REPORT_FILE="$(mktemp)"
+          cleanup() {
+            rm -f "$REPORT_FILE" "$REPORT_FILE.health"
+          }
+          trap cleanup EXIT
           record() {
             echo "::error::$1"
             echo "- $1" >> "$REPORT_FILE"
