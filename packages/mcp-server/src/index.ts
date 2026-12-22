@@ -86,6 +86,8 @@ const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_KEY
 
 // Per-tool execution timeout (default 30s). Overridable via env for operators.
+// KIKIS_APP_TOOL_TIMEOUT_MS is expressed in milliseconds; non-numeric or
+// non-positive values fall back to the 30_000ms default.
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000
 const parsedToolTimeout = Number(process.env.KIKIS_APP_TOOL_TIMEOUT_MS)
 const TOOL_TIMEOUT_MS =
@@ -216,56 +218,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         return await handleCloseSession(args as unknown as CloseSessionArgs, deps)
 
       case 'check_balance':
-        return await handleCheckBalance(args as unknown as CheckBalanceArgs, deps)
+        return await handleCheckBalance(args as unknown as Ch
 
-      case 'list_providers':
-        return await handleListProviders(args as unknown as ListProvidersArgs, deps)
-
-      case 'check_spend_cap':
-        return await handleCheckSpendCap(deps)
-
-      case 'check_vault_status':
-      case 'get_vault_status':
-        return await handleCheckVaultStatus(deps)
-
-      default:
-        throw new Error(`Unknown tool: ${name}`)
-    }
-  }
-
-  try {
-    return await Promise.race([runTool(), timeoutPromise])
-  } catch (error) {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            success: false,
-            error: error instanceof Error ? error.message : String(error),
-          }, null, 2),
-        },
-      ],
-      isError: true,
-    }
-  } finally {
-    if (timeoutHandle !== undefined) {
-      clearTimeout(timeoutHandle)
-    }
-    if (requestId !== undefined) {
-      inFlightTools.delete(requestId)
-    }
-  }
-})
-
-// Start server
-async function main() {
-  const transport = new StdioServerTransport()
-  await server.connect(transport)
-  console.error('@kikis-app/mcp-server running on stdio')
-}
-
-main().catch((error) => {
-  console.error('Server error:', error)
-  process.exit(1)
-})
+/* … truncated 1212 chars — edit only what you need near the top … */
