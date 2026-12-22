@@ -77,6 +77,12 @@ export class ProviderRegistry {
     })
   }
 
+  /**
+   * List verified providers for the configured network.
+   *
+   * When querying Supabase, results are ordered deterministically by `name`
+   * ascending, then `base_url` ascending (unique), capped at 100 rows.
+   */
   async listProviders(): Promise<ProviderRecord[]> {
     const supabaseProviders = await this.trySupabase()
     if (supabaseProviders.length > 0) return supabaseProviders
@@ -92,6 +98,8 @@ export class ProviderRegistry {
         .select('name, description, base_url, modes, tags, network, payee, verified')
         .eq('verified', true)
         .eq('network', this.network)
+        .order('name', { ascending: true })
+        .order('base_url', { ascending: true })
         .limit(100)
 
       if (error) return []
