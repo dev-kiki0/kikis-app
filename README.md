@@ -419,3 +419,6 @@ MIT
 
 <!-- handsoff-issue-448 -->
 - #448: [Docs] Describe issuer matching in the mainnet trustline checklist
+
+<!-- handsoff-issue-374 -->
+- #374: [MCP] Retire auto-closed handles from the MCP session index
