@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
 import { sanitizeSecrets } from "../src/sanitize-secrets.js";
-import { detectNetworkDiscrepancies, runStress } from "../src/stress.js";
+import {
+  detectNetworkDiscrepancies,
+  runStress,
+  summarizePhaseLatencies,
+} from "../src/stress.js";
 
 test("sanitizes testnet and dummy Stellar secret keys", () => {
   const testnetKey = `S${"A".repeat(55)}`;
@@ -42,6 +46,27 @@ test("detectNetworkDiscrepancies reports provider and wallet mismatches", () => 
   assert.equal(warnings.length, 2);
   assert.match(warnings[0]!, /Provider B.*mainnet.*testnet/);
   assert.match(warnings[1]!, /Provider A.*testnet.*Provider B.*mainnet/);
+});
+
+test("summarizePhaseLatencies marks all-failed phases as unavailable", () => {
+  const phases = summarizePhaseLatencies([
+    { phase: "pay-x402", ms: 5, ok: false },
+    { phase: "pay-x402", ms: 7, ok: false },
+  ]);
+
+  assert.deepEqual(phases, []);
+});
+
+test("summarizePhaseLatencies distinguishes all-failed from fast successful phases", () => {
+  const phases = summarizePhaseLatencies([
+    { phase: "pay-x402", ms: 5, ok: false },
+    { phase: "manifest-get", ms: 1, ok: true },
+  ]);
+
+  assert.equal(phases.length, 1);
+  assert.equal(phases[0]!.phase, "manifest-get");
+  assert.equal(phases[0]!.min, 1);
+  assert.equal(phases[0]!.samples, 1);
 });
 
 test("runStress logs network discrepancy before paid execution with mocked testnet/mainnet health replies", async () => {
@@ -121,4 +146,37 @@ test("runStress logs network discrepancy before paid execution with mocked testn
     firstWarnIdx < firstPayIdx,
     "warning must be logged before paid execution",
   );
+});
+
+test("runStress reports unavailable latency for all-failed phases", async () => {
+  const walletSecret = Keypair.random().secret();
+
+  const result = await runStress({
+    walletNetwork: "testnet",
+    agentSecret: walletSecret,
+    commitmentSecret: "test-commitment-secret",
+    providerAUrl: "http://provider-a.local",
+    providerBUrl: "http://provider-b.local",
+    concurrentAgents: 1,
+    paymentsPerSession: 1,
+    writeOutputs: false,
+    exitOnFailure: false,
+    log: () => {},
+    logError: () => {},
+    getHealth: async () => ({ status: 200, network: "testnet" }),
+    probe: async () => [{ phase: "manifest-get", ms: 1, ok: true }],
+    createClient: () => ({
+      pay: async () => {
+        throw new Error("payment failed");
+      },
+      openSession: async () => {
+        throw new Error("session failed");
+      },
+    }),
+  });
+
+  const payPhase = result.phases.find((p) => p.phase === "pay-x402");
+  assert.equal(payPhase, undefined);
+  const manifestPhase = result.phases.find((p) => p.phase === "manifest-get");
+  assert.equal(manifestPhase?.min, 1);
 });

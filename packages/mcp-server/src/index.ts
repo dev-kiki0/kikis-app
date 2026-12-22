@@ -86,6 +86,8 @@ const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_KEY || process.env.SUPABASE_SERVICE_KEY
 
 // Per-tool execution timeout (default 30s). Overridable via env for operators.
+// KIKIS_APP_TOOL_TIMEOUT_MS is expressed in milliseconds; non-numeric or
+// non-positive values fall back to the 30_000ms default.
 // Node timers only support delays up to the signed 32-bit integer limit; any
 // larger value overflows and fires immediately, so reject it at startup.
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000

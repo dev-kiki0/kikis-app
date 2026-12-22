@@ -77,6 +77,11 @@ export async function withRetry<T>(
   options: RetryPolicy = {},
 ): Promise<T> {
   const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  if (!Number.isFinite(maxAttempts) || maxAttempts <= 0) {
+    throw new RangeError(
+      `maxAttempts must be a positive number, received ${maxAttempts}`,
+    );
+  }
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
   const maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
   const shouldRetry = options.shouldRetry ?? options.retryable ?? (() => true);
