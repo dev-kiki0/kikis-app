@@ -42,12 +42,22 @@ jobs:
 
           check_provider() {
             local name="$1" base="$2" fallback_base="$3" paid_path="$4"
+            local primary_base="$base"
+            local used_fallback="false"
 
             # Fall back to legacy provider URL if target host does not resolve or connect
             if ! curl -sS --max-time 5 "$base/health" >/dev/null 2>&1; then
               if [ -n "$fallback_base" ] && curl -sS --max-time 5 "$fallback_base/health" >/dev/null 2>&1; then
                 base="$fallback_base"
+                used_fallback="true"
               fi
+            fi
+
+            if [ "$used_fallback" = "true" ]; then
+              echo "::warning::$name probes fell back from $primary_base to $base"
+              echo "- $name probes used fallback host $base (primary $primary_base failed)" >> "$REPORT_FILE"
+            else
+              echo "$name probes used host $base"
             fi
 
             local health
