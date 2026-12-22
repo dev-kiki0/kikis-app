@@ -3,7 +3,7 @@
 -- The `settlements` table is an idempotency cache: it prevents a retried
 -- payment from settling (and billing) a second time. Its useful lifetime
 -- is bounded by the agent retry window — seconds to minutes at most.
--- Rows older than a day serve no purpose; the idx_settlements_created_at
+-- Rows older than 7 days serve no purpose; the idx_settlements_created_at
 -- index (added in migration 003) exists specifically for this cleanup.
 --
 -- Policy: delete settlements older than 7 days. This is comfortably beyond

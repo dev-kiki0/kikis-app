@@ -176,7 +176,9 @@ CREATE POLICY "public_read_tx_log" ON tx_log
   USING (true);
 
 -- providers: public read so agents can query the registry.
--- Authenticated insert requires the caller to set app.stellar_address.
+-- Only public_read_providers (SELECT) is installed; provider workers write to
+-- the registry using the service_role key (SUPABASE_SERVICE_KEY), which
+-- bypasses RLS.
 ALTER TABLE providers ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "public_read_providers" ON providers
