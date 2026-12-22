@@ -45,7 +45,7 @@ COMMITMENT_SECRET="S..."  # Ed25519 secret for channel commitments
 # Optional (for provider registry)
 SUPABASE_URL="https://..."
 # Note: Use the anon key (anon + public_read_providers RLS is sufficient). Do NOT use the service-role key.
-SUPABASE_KEY="..."
+SUPABASE_KEY="your-supabase-anon-key"
 ```
 
 ### Environment Variables
@@ -163,7 +163,7 @@ If you prefer to supply the environment inline instead of via `KIKIS_APP_ENV_FIL
         "KIKIS_APP_DAILY_CAP": "1.00",
         "COMMITMENT_SECRET": "S...",
         "SUPABASE_URL": "https://...",
-        "SUPABASE_KEY": "..."
+        "SUPABASE_KEY": "your-supabase-anon-key"
       }
     }
   }
