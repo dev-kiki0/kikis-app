@@ -122,12 +122,21 @@ function errorName(err: unknown): string {
   return err instanceof Error ? err.name : 'UnknownError'
 }
 
-function pct(sorted: number[], p: number): number {
-  if (!sorted.length) return 0
+/**
+ * Marker used in reports when a phase has no qualifying successful samples.
+ * Distinct from a numeric zero so an all-failed phase cannot be mistaken for
+ * an instantaneous successful benchmark.
+ */
+export const UNAVAILABLE = 'n/a'
+
+export type LatencyValue = number | typeof UNAVAILABLE
+
+function pct(sorted: number[], p: number): LatencyValue {
+  if (!sorted.length) return UNAVAILABLE
   return Math.round(sorted[Math.ceil((p / 100) * sorted.length) - 1]!)
 }
 
-function stats(samples: Sample[], phase: Phase) {
+export function stats(samples: Sample[], phase: Phase) {
   const hits = samples.filter((s) => s.phase === phase)
   const ok = hits.filter((s) => s.ok).map((s) => s.ms).sort((a, b) => a - b)
   return {
@@ -137,8 +146,8 @@ function stats(samples: Sample[], phase: Phase) {
     p50: pct(ok, 50),
     p95: pct(ok, 95),
     p99: pct(ok, 99),
-    min: ok[0] ?? 0,
-    max: ok[ok.length - 1] ?? 0,
+    min: ok.length ? ok[0]! : UNAVAILABLE,
+    max: ok.length ? ok[ok.length - 1]! : UNAVAILABLE,
   }
 }
 
@@ -228,84 +237,6 @@ async function getHealth(baseUrl: string): Promise<HealthStatus> {
   }
 }
 
-// ── Probe mode ───────────────────────────────────────────────────────────────
-async function probeAgent(
-  providerAUrl = PROVIDER_A_URL,
-  providerBUrl = PROVIDER_B_URL,
-): Promise<Sample[]> {
-  const out: Sample[] = []
+// ── Probe mode ───────
 
-  {
-    const r = await get(`${providerBUrl}/.well-known/kikis-app.json`)
-    out.push(sample('manifest-get', r.ms, r.status === 200, r.status === 200 ? undefined : `HTTP ${r.status}`))
-  }
-
-  {
-    // The paid route must answer an unpaid request with exactly 402.
-    const r = await get(`${providerBUrl}/stream/orderbook`)
-    out.push(sample('stream-unpaid', r.ms, r.status === 402, r.status === 402 ? undefined : `HTTP ${r.status}`))
-  }
-
-  {
-    const r = await get(`${providerAUrl}/price`)
-    out.push(sample('price-unpaid', r.ms, r.status === 402, r.status === 402 ? undefined : `HTTP ${r.status}`))
-  }
-
-  return out
-}
-
-// ── Paid mode ────────────────────────────────────────────────────────────────
-async function paidCall(
-  client: StressClient,
-  url: string,
-  forceMode: ForceMode,
-  phase: Phase,
-): Promise<Sample> {
-  const t0 = t()
-  try {
-    const result = await client.pay(url, { forceMode })
-    const ok = result.txHash != null
-    return sample(phase, t() - t0, ok, ok ? undefined : 'NullTxHash')
-  } catch (err) {
-    return sample(phase, t() - t0, false, errorName(err))
-  }
-}
-
-async function runPaid(
-  client: StressClient,
-  providerAUrl = PROVIDER_A_URL,
-  paymentsPerSession = PAYMENTS_PER_SESSION,
-): Promise<Sample[]> {
-  const out: Sample[] = []
-  for (let i = 0; i < paymentsPerSession; i++) {
-    out.push(await paidCall(client, `${providerAUrl}/price`, 'x402', 'x402-paid'))
-  }
-  for (let i = 0; i < paymentsPerSession; i++) {
-    out.push(await paidCall(client, `${providerAUrl}/price`, 'mpp-charge', 'mpp-charge-paid'))
-  }
-  return out
-}
-
-// ── Session mode ─────────────────────────────────────────────────────────────
-async function runSession(
-  client: StressClient,
-  providerBUrl = PROVIDER_B_URL,
-  paymentsPerSession = PAYMENTS_PER_SESSION,
-): Promise<Sample[]> {
-  const out: Sample[] = []
-
-  type Session = Awaited<ReturnType<StressClient['openSession']>>
-  let session: Session | undefined
-
-  const tOpen = t()
-  try {
-    session = await client.openSession(`${providerBUrl}/stream/orderbook`)
-    out.push(sample('session-open', t() - tOpen, true))
-  } catch (err) {
-    out.push(sample('session-open', t() - tOpen, false, errorName(err)))
-  }
-
-  if (!session) return out
-  const open = sess
-
-/* … truncated 5732 chars — edit only what you need near the top … */
+/* … truncated 2519 chars — edit only what you need near the top … */

@@ -35,6 +35,10 @@ jobs:
           set -uo pipefail
 
           REPORT_FILE="$(mktemp)"
+          cleanup() {
+            rm -f "$REPORT_FILE" "$REPORT_FILE.health"
+          }
+          trap cleanup EXIT
           record() {
             echo "::error::$1"
             echo "- $1" >> "$REPORT_FILE"
@@ -42,17 +46,31 @@ jobs:
 
           check_provider() {
             local name="$1" base="$2" fallback_base="$3" paid_path="$4"
+            local primary_base="$base"
+            local used_fallback="false"
 
             # Fall back to legacy provider URL if target host does not resolve or connect
             if ! curl -sS --max-time 5 "$base/health" >/dev/null 2>&1; then
               if [ -n "$fallback_base" ] && curl -sS --max-time 5 "$fallback_base/health" >/dev/null 2>&1; then
                 base="$fallback_base"
+                used_fallback="true"
               fi
             fi
 
-            local health
-            health="$(curl -sS --max-time 20 "$base/health" || true)"
-            if [ "$(printf '%s' "$health" | jq -r '.status // empty' 2>/dev/null)" != "ok" ]; then
+            if [ "$used_fallback" = "true" ]; then
+              echo "::warning::$name probes fell back from $primary_base to $base"
+              echo "- $name probes used fallback host $base (primary $primary_base failed)" >> "$REPORT_FILE"
+            else
+              echo "$name probes used host $base"
+            fi
+
+            local health health_status
+            health_status="$(curl -sS --max-time 20 -o "$REPORT_FILE.health" -w '%{http_code}' "$base/health" 2>/dev/null || true)"
+            health="$(cat "$REPORT_FILE.health" 2>/dev/null || true)"
+            rm -f "$REPORT_FILE.health"
+            if [ -z "$health_status" ] || [ "$health_status" -lt 200 ] || [ "$health_status" -ge 300 ]; then
+              record "$name /health returned HTTP ${health_status:-none}, expected 2xx — ${health:-<no response>}"
+            elif [ "$(printf '%s' "$health" | jq -r '.status // empty' 2>/dev/null)" != "ok" ]; then
               record "$name /health did not report status: ok — ${health:-<no response>}"
             elif [ "$(printf '%s' "$health" | jq -r '.registry // empty' 2>/dev/null)" != "connected" ]; then
               record "$name /health reports registry != connected (Supabase credentials dropped?) — $health"

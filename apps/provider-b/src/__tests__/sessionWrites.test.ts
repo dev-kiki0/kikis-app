@@ -221,7 +221,7 @@ describe('provider-b sessionWrites', () => {
     const writers = createSessionWriters(client, CONFIG)
 
     await captureConsole(async () => {
-      await writers.onSettled('tx-orphan', '0.0003000', 'mpp-session', 'GPAYER')
+      await writers.onSettled('tx-orphan', '0.0001000', 'mpp-session', 'GPAYER')
     })
 
     assert.equal(inserts.length, 1)

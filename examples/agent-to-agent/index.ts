@@ -170,9 +170,16 @@ async function main(): Promise<void> {
 
     if (START_SPECIALIST) {
         const app = buildSpecialistServer(SPECIALIST_SECRET)
-        server = serve({ fetch: app.fetch, port: SPECIALIST_PORT })
-        console.log(`[specialist] listening on ${SPECIALIST_URL}`)
-        await new Promise((r) => setTimeout(r, 50))
+        await new Promise<void>((resolve, reject) => {
+            const s = serve({ fetch: app.fetch, port: SPECIALIST_PORT }, () => {
+                console.log(`[specialist] listening on ${SPECIALIST_URL}`)
+                resolve()
+            })
+            s.on('error', (err: Error) => {
+                reject(new Error(`[specialist] failed to bind ${SPECIALIST_URL}: ${err.message}`))
+            })
+            server = s
+        })
     }
 
     const specialistUrl = `${SPECIALIST_URL.replace(/\/+$/, '')}/summarise`
@@ -195,6 +202,6 @@ async function main(): Promise<void> {
         console.log(`#${String(i + 1).padStart(2, '0')} input="${chunk.slice(0, 60)}…"`)
 
         // Pay the specialist using x402. The orchestrator handles the full
-        // 402 → sign → retry cycle automatically.
+        // 402 → sign → retry 
 
-/* … truncated 976 chars — edit only what you need near the top … */
+/* … truncated 91 chars — edit only what you need near the top … */
