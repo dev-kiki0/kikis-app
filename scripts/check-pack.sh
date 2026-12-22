@@ -44,9 +44,14 @@ for pkg_dir in "${packages[@]}"; do
   # Run npm pack --dry-run --json and parse files without jq
   file_list=$(npm pack --dry-run --json "$full_path" | node -p "JSON.parse(require('fs').readFileSync(0))[0].files.map(f=>f.path).join('\n')")
   
+  has_license=0
   rejected=()
   while IFS= read -r file; do
     [[ -z "$file" ]] && continue
+    
+    if [[ "$file" == "LICENSE" ]]; then
+      has_license=1
+    fi
     
     # Check if file is in dist/
     if [[ "$file" == dist/* ]]; then
@@ -67,12 +72,17 @@ for pkg_dir in "${packages[@]}"; do
     fi
   done <<< "$file_list"
   
+  if [[ $has_license -eq 0 ]]; then
+    echo "ERROR: Required file missing in $pkg_dir package: LICENSE" >&2
+    failed=1
+  fi
+  
   if [[ ${#rejected[@]} -gt 0 ]]; then
     for file in "${rejected[@]}"; do
       echo "ERROR: Disallowed file in $pkg_dir package: $file" >&2
     done
     failed=1
-  else
+  elif [[ $has_license -eq 1 ]]; then
     echo "  $pkg_dir pack hygiene: OK"
   fi
 done

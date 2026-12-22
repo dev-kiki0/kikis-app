@@ -312,6 +312,13 @@ curl -s https://api-a.kikis-app.xyz/health
 curl -s https://api-b.kikis-app.xyz/health
 ```
 
+### Provider Registry (`providers` table) URL Uniqueness Across Networks
+
+In [`supabase/migrations/001_init.sql`](../supabase/migrations/001_init.sql), the `providers` table defines `base_url TEXT NOT NULL UNIQUE` alongside `network TEXT NOT NULL DEFAULT 'testnet'`. Because `base_url` is **globally unique** across the table (not a composite `(base_url, network)` key), and `registerProvider` / `supabase/seed.sql` upsert with `ON CONFLICT (base_url)`:
+
+- **Operators running both `testnet` and `mainnet` providers against the same registry database MUST use a distinct `base_url` per network** (for example, `https://testnet-api-a.example.com` for `testnet` and `https://api-a.example.com` for `mainnet`).
+- Reusing the same `base_url` across networks will either fail with a unique-constraint violation on `INSERT` or overwrite the existing row's `network` and `manifest` on `ON CONFLICT (base_url) DO UPDATE`.
+
 ---
 
 ## 8) Monitoring setup

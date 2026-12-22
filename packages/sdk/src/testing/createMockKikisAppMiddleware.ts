@@ -131,6 +131,28 @@ function assertValidVoucherCount(count: number): void {
 }
 
 /**
+ * Validate a custom `failStatus` at middleware configuration time so invalid
+ * HTTP status codes fail immediately instead of when a request arrives.
+ */
+function assertValidFailStatus(status: number): void {
+  if (!Number.isFinite(status)) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be a finite number, received ${String(status)}`,
+    )
+  }
+  if (!Number.isInteger(status)) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be an integer, received ${String(status)}`,
+    )
+  }
+  if (status < 100 || status > 599) {
+    throw new RangeError(
+      `mock kikis-app: failStatus must be a valid HTTP status code (100-599), received ${String(status)}`,
+    )
+  }
+}
+
+/**
  * Drive a provider's settlement callbacks with synthetic data, with no Express
  * request involved. Useful for unit-testing an `onSettled` (e.g. a Supabase
  * write) in complete isolation. Returns the synthetic settlement record.

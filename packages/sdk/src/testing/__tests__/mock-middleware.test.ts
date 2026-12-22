@@ -228,6 +228,15 @@ describe('createMockKikisAppMiddleware', () => {
     assert.equal(out.res.status, 403)
   })
 
+  it('rejects out-of-range or invalid failStatus at configuration time', () => {
+    for (const badStatus of [99, 600, 0, -1, 402.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => createMockKikisAppMiddleware({ payment: 'auto-fail', failStatus: badStatus }),
+        RangeError,
+      )
+    }
+  })
+
   it('callback errors propagate to next(err)', async () => {
     const handler = createMockKikisAppMiddleware({
       payment: 'auto-pass',
