@@ -704,6 +704,77 @@ describe('handleStreamSession', () => {
     assert.equal(result.isError, undefined)
   })
 
+  it('retains paid stream items and reports cleanup_error when iterator.return() rejects', async () => {
+    const stats = {
+      vouchersIssued: 1,
+      currentCumulative: '0.0001',
+      channelId: 'CHAN1',
+      openTxHash: null,
+    }
+    let idx = 0
+    const iterator = {
+      next: async () =>
+        idx++ === 0
+          ? { done: false, value: 'paid_msg_1' }
+          : { done: true, value: undefined },
+      return: async () => {
+        throw new Error('generator cleanup failed')
+      },
+    }
+    const fakeSession = {
+      stats: () => stats,
+      stream: () => ({ [Symbol.asyncIterator]: () => iterator }),
+    }
+    const sessions = new Map<string, any>([['CHAN1', fakeSession]])
+    const result = await handleStreamSession(
+      { channel_id: 'CHAN1', max_messages: 1 },
+      baseDeps({ openSessions: sessions }),
+    )
+    assert.equal(result.isError, true)
+    const body = parseResult(result) as any
+    assert.equal(body.success, false)
+    assert.equal(body.count, 1)
+    assert.deepEqual(body.messages, ['paid_msg_1'])
+    assert.equal(body.error, 'generator cleanup failed')
+    assert.equal(body.cleanup_error, 'generator cleanup failed')
+    assert.deepEqual(body.stats, stats)
+  })
+
+  it('retains paid stream items and both errors when stream and iterator.return() both reject', async () => {
+    const stats = {
+      vouchersIssued: 1,
+      currentCumulative: '0.0001',
+      channelId: 'CHAN1',
+      openTxHash: null,
+    }
+    let idx = 0
+    const iterator = {
+      next: async () => {
+        if (idx++ === 0) return { done: false, value: 'paid_msg_1' }
+        throw new Error('voucher_rejected')
+      },
+      return: async () => {
+        throw new Error('generator cleanup failed')
+      },
+    }
+    const fakeSession = {
+      stats: () => stats,
+      stream: () => ({ [Symbol.asyncIterator]: () => iterator }),
+    }
+    const sessions = new Map<string, any>([['CHAN1', fakeSession]])
+    const result = await handleStreamSession(
+      { channel_id: 'CHAN1', max_messages: 2 },
+      baseDeps({ openSessions: sessions }),
+    )
+    assert.equal(result.isError, true)
+    const body = parseResult(result) as any
+    assert.equal(body.success, false)
+    assert.equal(body.count, 1)
+    assert.deepEqual(body.messages, ['paid_msg_1'])
+    assert.equal(body.error, 'voucher_rejected')
+    assert.equal(body.cleanup_error, 'generator cleanup failed')
+  })
+
   for (const invalid of [0, -1, 2.5, 51]) {
     it(`rejects invalid max_messages ${invalid} without calling stream()`, async () => {
       let streamCalls = 0
