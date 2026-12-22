@@ -65,6 +65,8 @@ jobs:
             fi
             if ! printf '%s' "$manifest" | jq -e . >/dev/null 2>&1; then
               record "$name manifest is not valid JSON"
+            elif ! printf '%s' "$manifest" | jq -e 'type == "object"' >/dev/null 2>&1; then
+              record "$name manifest is not a JSON object (got $(printf '%s' "$manifest" | jq -r 'type' 2>/dev/null || echo unknown)) — expected an object with a signature field"
             elif [ -z "$(printf '%s' "$manifest" | jq -r '.signature // empty' 2>/dev/null)" ]; then
               record "$name manifest is unsigned (no signature field) — a signed manifest is what makes the provider usable"
             fi
