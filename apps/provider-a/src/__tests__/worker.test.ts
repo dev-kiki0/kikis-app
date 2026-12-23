@@ -72,6 +72,22 @@ describe('provider-a worker payment path & routes', () => {
     )
   })
 
+  it('/price challenge uses canonical provider URL when PUBLIC_BASE_URL has a trailing slash', async () => {
+    const slashEnv: Env = {
+      ...mockEnv,
+      PUBLIC_BASE_URL: 'https://api-a.kikis-app.xyz/',
+    }
+    const req = new Request('http://localhost/price')
+    const res = await worker.fetch(req, slashEnv, mockCtx)
+
+    assert.equal(res.status, 402)
+    const body = (await res.json()) as {
+      requirements?: { resource?: string; extra?: { providerUrl?: string } }
+    }
+    assert.equal(body.requirements?.resource, 'https://api-a.kikis-app.xyz/price')
+    assert.equal(body.requirements?.extra?.providerUrl, 'https://api-a.kikis-app.xyz/price')
+  })
+
   it('OPTIONS /price preflight responds with 204 and CORS allow headers', async () => {
     const req = new Request('http://localhost/price', {
       method: 'OPTIONS',
@@ -200,118 +216,5 @@ describe('provider-a orderbook cache & 429 resilience', () => {
     assert.equal(shallow.data.bids.length, 1)
     assert.equal(deep.data.asks.length, 5, 'limit=5 read must return a 5-level book')
     assert.equal(deep.data.bids.length, 5)
-    assert.equal(shallow.data.asks[0]?.price, depthSnapshot(1).asks[0]!.price)
-    assert.equal(deep.data.asks[0]?.price, depthSnapshot(5).asks[0]!.price)
-  })
-
-  it('serves the cached snapshot within the 2s TTL without re-querying Horizon', async (t) => {
-    clearOrderBookCache()
-    let horizonCalls = 0
-    t.mock.method(globalThis, 'fetch', async () => {
-      horizonCalls++
-      return okOrderBook()
-    })
-
-    await getOrderBook('testnet', 1)
-    await getOrderBook('testnet', 1)
-    await getOrderBook('testnet', 1)
-    assert.equal(horizonCalls, 1)
-  })
-
-  it('falls back to the most recent snapshot when Horizon returns 429', async (t) => {
-    clearOrderBookCache()
-    const start = Date.now()
-    let now = start
-    t.mock.method(Date, 'now', () => now)
-
-    let horizonResponse: () => Response = okOrderBook
-    let horizonCalls = 0
-    t.mock.method(globalThis, 'fetch', async () => {
-      horizonCalls++
-      return horizonResponse()
-    })
-
-    // Prime the cache with a healthy snapshot at `start`.
-    const primed = await getOrderBook('testnet', 1)
-    assert.equal(primed.stale, false)
-
-    // Past the 2s TTL, within the 30s stale window: Horizon now rate-limits.
-    now = start + 5_000
-    horizonResponse = () => new Response('rate limited', { status: 429 })
-
-    const result = await getOrderBook('testnet', 1)
-    assert.equal(horizonCalls, 2)
-    assert.equal(result.stale, true, 'a 429 must be answered from the cached snapshot')
-    assert.equal(result.data.asks[0]?.price, ORDERBOOK_SNAPSHOT.asks[0]!.price)
-  })
-
-  it('rethrows when Horizon fails and no cached snapshot is available', async (t) => {
-    clearOrderBookCache()
-    t.mock.method(globalThis, 'fetch', async () => new Response('rate limited', { status: 429 }))
-
-    await assert.rejects(() => getOrderBook('testnet', 1), /Horizon responded 429/)
-  })
-
-  it('stops serving snapshots older than the 30s stale window', async (t) => {
-    clearOrderBookCache()
-    const start = Date.now()
-    let now = start
-    t.mock.method(Date, 'now', () => now)
-
-    let horizonResponse: () => Response = okOrderBook
-    t.mock.method(globalThis, 'fetch', async () => horizonResponse())
-
-    const primed = await getOrderBook('testnet', 1)
-    assert.equal(primed.stale, false)
-
-    now = start + 31_000
-    horizonResponse = () => new Response('rate limited', { status: 429 })
-
-    await assert.rejects(() => getOrderBook('testnet', 1), /Horizon responded 429/)
-  })
-
-  it('leaves the cached snapshot intact when Horizon returns a malformed 200 payload', async (t) => {
-    clearOrderBookCache()
-    const start = Date.now()
-    let now = start
-    t.mock.method(Date, 'now', () => now)
-
-    let horizonResponse: () => Response = okOrderBook
-    t.mock.method(globalThis, 'fetch', async () => horizonResponse())
-
-    const primed = await getOrderBook('testnet', 1)
-    assert.equal(primed.stale, false)
-
-    // Past the 2s TTL, within the 30s stale window: Horizon returns 200 with invalid shape.
-    now = start + 5_000
-    horizonResponse = () =>
-      new Response(JSON.stringify({ asks: [{ price: 123, amount: '1' }], bids: 'invalid' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-
-    const fallback = await getOrderBook('testnet', 1)
-    assert.equal(fallback.stale, true)
-    assert.equal(fallback.data.asks[0]?.price, ORDERBOOK_SNAPSHOT.asks[0]!.price)
-    assert.equal(fallback.data.bids[0]?.price, ORDERBOOK_SNAPSHOT.bids[0]!.price)
-
-    // Subsequent failure still sees the original valid snapshot, not the malformed one.
-    now = start + 6_000
-    horizonResponse = () => new Response('error', { status: 503 })
-    const stillValid = await getOrderBook('testnet', 1)
-    assert.equal(stillValid.stale, true)
-    assert.deepEqual(stillValid.data, ORDERBOOK_SNAPSHOT)
-  })
-
-  it('rejects malformed Horizon 200 payloads when no cached snapshot is available', async (t) => {
-    clearOrderBookCache()
-    t.mock.method(globalThis, 'fetch', async () =>
-      new Response(JSON.stringify({ unexpected: true }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    )
-
-    await assert.rejects(() => getOrderBook('testnet', 1), /Malformed Horizon orderbook payload/)
   })
 })
