@@ -74,6 +74,10 @@ export function useSession(url: string, options?: UseSessionOptions): UseSession
     }
     setStatus('opening')
     setError(null)
+    // A fresh session starts with its own initial counters; clear any final
+    // totals left over from the previous session (#376).
+    setVouchers(0)
+    setCumulative('0')
     try {
       const s = await client.openSession(url)
       // Another open() may have completed while we were waiting for this one.
@@ -103,56 +107,41 @@ export function useSession(url: string, options?: UseSessionOptions): UseSession
         if (!mountedRef.current) return
         sessionRef.current = null
         unsubscribeRef.current?.()
-        unsubscribeRef.current = s.on('session:voucher', (payload) => {
-          if (!mountedRef.current) return
-          setVouchers(payload.vouchersIssued)
-          setCumulative(payload.currentCumulative)
-        })
-        // Subscribe to lifecycle events so a background wall-clock timeout or a
-        // failed auto-close is reflected in React state instead of leaving the
-        // UI stuck on status === 'open' (#87).
-        unsubscribeLifecycleRef.current?.()
-        const offTimeout = s.on('session:timeout', () => {
-          if (!mountedRef.current) return
-          sessionRef.current = null
-          unsubscribeRef.current?.()
-          unsubscribeRef.current = null
-          setSession(null)
-          setStatus('closed')
-        })
-        const offCloseFailed = s.on('session:close-failed', (payload) => {
-          if (!mountedRef.current) return
-          sessionRef.current = null
-          unsubscribeRef.current?.()
-          unsubscribeRef.current = null
-          const e =
-            payload instanceof Error
-              ? payload
-              : new Error(
-                  typeof payload === 'object' && payload !== null && 'error' in payload
-                    ? String((payload as { error: unknown }).error)
-                    : 'Session auto-close failed',
-                )
-          setSession(null)
-          setError(e)
-          setStatus('error')
-        })
-        unsubscribeLifecycleRef.current = () => {
-          offTimeout()
-          offCloseFailed()
-        }
-        if (mountedRef.current) {
-          setSession(s)
-          setStatus('open')
-        }
-        return s
-      } catch (err) {
-        const e = err instanceof Error ? err : new Error(String(err))
-        if (mountedRef.current) {
-          setError(e)
-          setStatus('error')
-        }
-        return null
+        unsubscribeRef.current = null
+        setSession(null)
+        setStatus('closed')
+      })
+      const offCloseFailed = s.on('session:close-failed', (payload) => {
+        if (!mountedRef.current) return
+        sessionRef.current = null
+        unsubscribeRef.current?.()
+        unsubscribeRef.current = null
+        const e =
+          payload instanceof Error
+            ? payload
+            : new Error(
+                typeof payload === 'object' && payload !== null && 'error' in payload
+                  ? String((payload as { error: unknown }).error)
+                  : 'Session auto-close failed',
+              )
+        setSession(null)
+        setError(e)
+        setStatus('error')
+      })
+      unsubscribeLifecycleRef.current = () => {
+        offTimeout()
+        offCloseFailed()
+      }
+      if (mountedRef.current) {
+        setSession(s)
+        setStatus('open')
+      }
+      return s
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err))
+      if (mountedRef.current) {
+        setError(e)
+        setStatus('error')
       }
       return null
     }
