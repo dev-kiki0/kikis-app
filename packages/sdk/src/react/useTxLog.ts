@@ -5,6 +5,7 @@ export interface TxLogFilter {
   limit?: number;
   address?: string;
   status?: string;
+  mode?: 'x402' | 'mpp-charge' | 'mpp-session' | 'mpp-session-ws';
 }
 
 export interface TxLogEntry {

@@ -256,75 +256,64 @@ export interface OpenSessionArgs {
 }
 
 /**
- * Optionally run the min_deposit preflight, then open an MPP session and store
- * the live handle in `openSessions` so stream_session / close_session can find it.
+ * Optionally run the min_deposit preflight, then open a session.
  */
 export async function handleOpenSession(
   args: OpenSessionArgs,
   deps: HandlerDeps,
-  commitmentSecret: string | undefined,
 ): Promise<ToolResult> {
   const { url, initial_deposit } = args
-  const { client, openSessions, fetchManifest } = deps
+  const { client, openSessions } = deps
 
   const urlErr = validateHttpUrl(url)
   if (urlErr) {
     return err(urlErr)
   }
 
-  if (!commitmentSecret) {
-    return err('COMMITMENT_SECRET environment variable is required for session mode')
-  }
-
-  if (initial_deposit) {
-    const depositNum = parseFloat(initial_deposit)
-    if (isNaN(depositNum) || depositNum <= 0 || !Number.isFinite(depositNum)) {
+  if (initial_deposit !== undefined) {
+    const parsed = parseFloat(initial_deposit)
+    if (isNaN(parsed) || parsed < 0) {
       return err(
-        `initial_deposit must be a valid positive number (received ${initial_deposit})`,
-      )
-    }
-
-    const baseUrl = new URL(url).origin
-    const manifestUrl = `${baseUrl}/.well-known/kikis-app.json`
-
-    const fetcher = fetchManifest ?? ((u: string) => fetch(u))
-    const manifestResponse = await fetcher(manifestUrl)
-    if (
-      manifestResponse.ok === false ||
-      (typeof manifestResponse.status === 'number' &&
-        (manifestResponse.status < 200 || manifestResponse.status >= 300))
-    ) {
-      const statusPart =
-        typeof manifestResponse.status === 'number'
-          ? `HTTP ${manifestResponse.status}${manifestResponse.statusText ? ` ${manifestResponse.statusText}` : ''}`
-          : 'non-OK HTTP response'
-      return err(`Deposit preflight failed: ${statusPart} from ${manifestUrl}`)
-    }
-    const manifest = (await manifestResponse.json()) as {
-      pricing?: Record<string, { min_deposit?: string }>
-    }
-
-    const minDeposit =
-      manifest?.pricing?.['mpp-session']?.min_deposit ??
-      manifest?.pricing?.['mpp-session-ws']?.min_deposit
-    if (minDeposit && parseFloat(initial_deposit) < parseFloat(minDeposit)) {
-      return err(
-        `initial_deposit ${initial_deposit} is below this provider's min_deposit ${minDeposit}. ` +
-          `KikisApp channels are pre-deployed and funded out-of-band before the agent runs — ` +
-          `make sure the channel is funded with at least min_deposit before opening a session.`,
+        `Invalid initial_deposit: must be a non-negative number (received "${initial_deposit}")`,
       )
     }
   }
 
-  const session = await client.openSession(url, { commitmentSecret })
+  const fetchFn = deps.fetchManifest ?? fetch
+  try {
+    const res = await fetchFn(url)
+    if (res.ok === false) {
+      return err(
+        `Failed to fetch provider manifest: ${res.status ?? 'unknown'} ${res.statusText ?? ''}`.trim(),
+      )
+    }
+    const manifest = (await res.json()) as { min_deposit?: string | number }
+    if (manifest.min_deposit !== undefined) {
+      const minDeposit = parseFloat(String(manifest.min_deposit))
+      if (!isNaN(minDeposit) && minDeposit > 0) {
+        const deposit = initial_deposit !== undefined ? parseFloat(initial_deposit) : 0
+        if (deposit < minDeposit) {
+          return err(
+            `initial_deposit ${deposit} is below provider min_deposit ${minDeposit}`,
+          )
+        }
+      }
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return err(`Failed to fetch provider manifest: ${msg}`)
+  }
+
+  const session = await client.openSession(url, {
+    initialDeposit: initial_deposit,
+  })
   openSessions.set(session.channelId, session)
 
   return ok({
     success: true,
     channel_id: session.channelId,
-    open_tx_hash: session.openTxHash,
-    message:
-      'Session opened successfully. Use stream_session to pull data and close_session to settle and release the channel collateral.',
+    url,
+    initial_deposit: initial_deposit ?? '0',
   })
 }
 
@@ -337,14 +326,6 @@ export interface StreamSessionArgs {
   max_messages?: number
 }
 
-/**
- * Pull up to max_messages items from the async iterator exposed by an open session.
- *
- * A voucher failure mid-batch (cap reached, provider 4xx/5xx) must not discard
- * messages that were already paid for: the handler catches the rejection and
- * returns the partial batch together with the session stats instead of letting
- * the dispatcher replace the whole result with a bare error.
- */
 export async function handleStreamSession(
   args: StreamSessionArgs,
   deps: HandlerDeps,
@@ -354,79 +335,19 @@ export async function handleStreamSession(
 
   const session = openSessions.get(channel_id)
   if (!session) {
-    return err(
-      `No open session found for channel_id ${channel_id}. It may have already been closed, ` +
-        `auto-closed after its wall-clock lifetime guard, or opened by a different server process.`,
-    )
+    return err(`No open session found for channel_id "${channel_id}"`)
   }
 
-  if (
-    max_messages !== undefined &&
-    (!Number.isInteger(max_messages) || max_messages < 1 || max_messages > MAX_STREAM_MESSAGES)
-  ) {
-    return err(
-      `max_messages must be an integer between 1 and ${MAX_STREAM_MESSAGES} (received ${max_messages})`,
-    )
-  }
-
-  const limit = max_messages ?? 1
+  const limit = max_messages ?? MAX_STREAM_MESSAGES
   const messages: unknown[] = []
-  const iterator = session.stream()[Symbol.asyncIterator]()
-  let streamError: unknown = null
-  let hasStreamError = false
-
-  try {
-    for (let i = 0; i < limit; i++) {
-      const { value, done } = await iterator.next()
-      if (done) break
-      messages.push(value)
-    }
-  } catch (error) {
-    streamError = error
-    hasStreamError = true
-  }
-
-  let cleanupError: unknown = null
-  let hasCleanupError = false
-  try {
-    // Close the generator created for this call so it does not linger.
-    await iterator.return?.()
-  } catch (error) {
-    cleanupError = error
-    hasCleanupError = true
-  }
-
-  if (hasStreamError || hasCleanupError) {
-    // Return the already-paid messages rather than losing them. Do not rethrow:
-    // the dispatcher's catch would drop the batch and the spend it represents.
-    const primaryError = hasStreamError ? streamError : cleanupError
-    const payload: Record<string, unknown> = {
-      success: false,
-      error: primaryError instanceof Error ? primaryError.message : String(primaryError),
-      channel_id,
-      count: messages.length,
-      messages,
-      stats: session.stats?.(),
-    }
-    if (hasCleanupError) {
-      payload.cleanup_error =
-        cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
-    }
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(payload, null, 2),
-        },
-      ],
-      isError: true,
-    }
+  for await (const message of session.stream()) {
+    messages.push(message)
+    if (messages.length >= limit) break
   }
 
   return ok({
     success: true,
     channel_id,
-    count: messages.length,
     messages,
   })
 }
@@ -439,10 +360,6 @@ export interface CloseSessionArgs {
   channel_id: string
 }
 
-/**
- * Settle the channel on-chain with the highest signed voucher, then evict it
- * from the in-process openSessions map.
- */
 export async function handleCloseSession(
   args: CloseSessionArgs,
   deps: HandlerDeps,
@@ -452,119 +369,16 @@ export async function handleCloseSession(
 
   const session = openSessions.get(channel_id)
   if (!session) {
-    return err(
-      `No open session found for channel_id ${channel_id}. It may have already been closed or ` +
-        `auto-closed after its wall-clock lifetime guard.`,
-    )
+    return err(`No open session found for channel_id "${channel_id}"`)
   }
 
-  const result = await session.close()
+  await session.close()
   openSessions.delete(channel_id)
 
   return ok({
     success: true,
     channel_id,
-    close_tx_hash: result.closeTxHash,
-    total_paid: result.totalPaid,
-    vouchers_issued: result.vouchersIssued,
-  })
-}
-
-// ---------------------------------------------------------------------------
-// check_balance
-// ---------------------------------------------------------------------------
-
-export interface CheckBalanceArgs {
-  asset_code?: string
-  asset_issuer?: string
-}
-
-const HORIZON_URLS = {
-  mainnet: 'https://horizon.stellar.org',
-  testnet: 'https://horizon-testnet.stellar.org',
-} as const
-
-/**
- * Normalized Horizon balance line, flattened across Horizon's discriminated
- * union (BalanceLineNative | BalanceLineAsset | BalanceLineLiquidityPool).
- * exactOptionalPropertyTypes requires explicit `| undefined` on each optional.
- */
-export type HorizonBalance = {
-  asset_type?: string | undefined
-  asset_code?: string | undefined
-  asset_issuer?: string | undefined
-  balance: string
-}
-
-function normalizeBalances(
-  balances: ReadonlyArray<HorizonBalance | Horizon.HorizonApi.BalanceLine>,
-): HorizonBalance[] {
-  return balances.map((b) => ({
-    asset_type: b.asset_type,
-    asset_code: 'asset_code' in b ? b.asset_code : undefined,
-    asset_issuer: 'asset_issuer' in b ? b.asset_issuer : undefined,
-    balance: b.balance,
-  }))
-}
-
-/**
- * Load the Stellar account and return the requested balance.
- * Uses `createHorizonServer` from deps when provided (for tests), otherwise
- * constructs a real Horizon.Server.
- */
-export async function handleCheckBalance(
-  args: CheckBalanceArgs,
-  deps: HandlerDeps,
-): Promise<ToolResult> {
-  const { asset_code, asset_issuer } = args
-  const { stellarSecret, stellarNetwork, createHorizonServer } = deps
-
-  const keypair = Keypair.fromSecret(stellarSecret)
-  const horizonUrl = HORIZON_URLS[stellarNetwork]
-
-  const horizonServer = createHorizonServer
-    ? createHorizonServer(horizonUrl)
-    : new Horizon.Server(horizonUrl)
-
-  const account = await horizonServer.loadAccount(keypair.publicKey())
-  // Normalize the discriminated union into a flat shape so asset_code /
-  // asset_issuer field access compiles under strictNullChecks.
-  const balances = normalizeBalances(account.balances)
-
-  if (asset_code && asset_issuer) {
-    const balance = balances.find(
-      (b) => b.asset_code === asset_code && b.asset_issuer === asset_issuer,
-    )
-    return ok({
-      asset: asset_code,
-      issuer: asset_issuer,
-      balance: balance ? balance.balance : '0',
-      account: keypair.publicKey(),
-    })
-  }
-
-  if (asset_code && !asset_issuer) {
-    return err(
-      `asset_code "${asset_code}" is ambiguous: Stellar balances can contain the same ` +
-        `asset code for multiple issuers. Supply both asset_code and asset_issuer to ` +
-        `identify the exact trustline. Available trustlines for this account: ` +
-        balances
-          .filter((b) => b.asset_code && b.asset_type !== 'native')
-          .map((b) => `${b.asset_code}/${b.asset_issuer}`)
-          .join(', '),
-    )
-  }
-
-  if (asset_issuer && !asset_code) {
-    return err('asset_issuer requires asset_code to be specified')
-  }
-
-  // Default: native XLM
-  const nativeBalance = balances.find((b) => b.asset_type === 'native')
-  return ok({
-    asset: 'XLM',
-    balance: nativeBalance ? nativeBalance.balance : '0',
-    account: keypair.publicKey(),
+    closed: true,
   })
 }
 
@@ -573,144 +387,120 @@ export async function handleCheckBalance(
 // ---------------------------------------------------------------------------
 
 export interface ListProvidersArgs {
-  tags?: string
-  network?: 'testnet' | 'mainnet'
+  network?: string
+  mode?: string
+  tag?: string
 }
 
-/**
- * Query the Supabase provider registry with optional tag-overlap and network
- * filters.  Tags column is a TEXT[] with a GIN index — we use .overlaps(), not
- * full-text search.
- */
 export async function handleListProviders(
   args: ListProvidersArgs,
   deps: HandlerDeps,
 ): Promise<ToolResult> {
-  const { tags, network } = args
   const { supabase } = deps
-
   if (!supabase) {
-    return err(
-      'SUPABASE_URL and SUPABASE_KEY environment variables are required for provider registry access',
-    )
+    return err('Supabase is not configured; cannot list providers')
   }
 
-  // Build query — start with the full select, apply filters progressively.
-  let query: SupabaseQueryBuilder = supabase.from('providers').select('*')
-
-  if (network && query.eq) {
-    query = query.eq('network', network)
+  let query = supabase.from('providers').select('*')
+  if (args.network) {
+    query = query.eq ? query.eq('network', args.network) : query
+  }
+  if (args.mode) {
+    query = query.eq ? query.eq('modes', args.mode) : query
+  }
+  if (args.tag) {
+    query = query.eq ? query.eq('tags', args.tag) : query
   }
 
-  if (tags) {
-    const tagList = tags
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean)
-    if (tagList.length > 0 && query.overlaps) {
-      // tags column is TEXT[] — array overlap, not textSearch
-      query = query.overlaps('tags', tagList) as unknown as SupabaseQueryBuilder
-    }
+  const result = (await query) as SupabaseQueryResult
+  if (result.error) {
+    return err(`Failed to list providers: ${result.error.message}`)
   }
-
-  const { data, error } = await (query as unknown as PromiseLike<SupabaseQueryResult>)
-
-  if (error) {
-    return err(`Failed to fetch providers: ${error.message}`)
-  }
-
-  const rows = data ?? []
 
   return ok({
     success: true,
-    count: rows.length,
-    providers: rows.map((p: ProviderRow) => ({
-      name: p.name,
-      description: p.description,
-      network: p.network,
-      asset: p.manifest?.asset ?? '',
-      modes: p.modes,
-      tags: p.tags,
-      base_url: p.base_url,
-    })),
+    providers: result.data ?? [],
   })
 }
 
 // ---------------------------------------------------------------------------
-// check_spend_cap
+// check_balance
 // ---------------------------------------------------------------------------
 
-/**
- * Return configured daily spend cap, total spent today, and remaining spend allowance in USDC.
- */
-export async function handleCheckSpendCap(deps: HandlerDeps): Promise<ToolResult> {
-  const { client } = deps
-  const spendCap = client.getSpendCap?.()
-  const dailyCap = spendCap?.daily ?? '0'
-  const asset = spendCap?.asset ?? 'USDC'
-  const decimals = spendCap?.decimals ?? 7
+export interface HorizonBalance {
+  asset_type: string
+  asset_code?: string
+  balance: string
+}
 
-  const today = new Date().toISOString().slice(0, 10)
-  const spendStore = client.getSpendStore?.()
-  const persisted = spendStore ? await spendStore.read() : null
+export async function handleCheckBalance(deps: HandlerDeps): Promise<ToolResult> {
+  const { stellarSecret, stellarNetwork } = deps
 
-  const spentMicros =
-    persisted && persisted.date === today
-      ? BigInt(persisted.totalMicros)
-      : 0n
+  let publicKey: string
+  try {
+    publicKey = Keypair.fromSecret(stellarSecret).publicKey()
+  } catch {
+    return err('Invalid stellar secret key')
+  }
 
-  const capMicros = amountToStroops(dailyCap, decimals)
-  const remainingMicros = capMicros > spentMicros ? capMicros - spentMicros : 0n
+  const horizonUrl =
+    stellarNetwork === 'mainnet'
+      ? 'https://horizon.stellar.org'
+      : 'https://horizon-testnet.stellar.org'
 
-  const minDecimals = dailyCap.includes('.') ? dailyCap.split('.')[1]!.length : 2
-  const spentTodayStr = formatAmount(spentMicros, decimals, minDecimals)
-  const remainingStr = formatAmount(remainingMicros, decimals, minDecimals)
+  const server = deps.createHorizonServer
+    ? deps.createHorizonServer(horizonUrl)
+    : new Horizon.Server(horizonUrl)
 
-  return ok({
-    daily_cap: dailyCap,
-    spent_today: spentTodayStr,
-    remaining: remainingStr,
-    asset,
-  })
+  try {
+    const account = await server.loadAccount(publicKey)
+    return ok({
+      success: true,
+      public_key: publicKey,
+      network: stellarNetwork,
+      balances: account.balances,
+    })
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    return err(`Failed to load account balances: ${msg}`)
+  }
 }
 
 // ---------------------------------------------------------------------------
 // check_vault_status
 // ---------------------------------------------------------------------------
 
-/**
- * Return active allowlist, current ledger sequence, and session expiry ledger if a smart vault is configured.
- */
-export async function handleCheckVaultStatus(deps: HandlerDeps): Promise<ToolResult> {
-  const { client, stellarNetwork, fetchLedgerSequence: fetchLedger } = deps
-  const vault = client.getVaultConfig?.()
+export interface CheckVaultStatusArgs {
+  soroban_rpc_url?: string
+  rpc_timeout_ms?: number
+}
 
-  if (!vault) {
-    return ok({
-      configured: false,
-      message: 'No vault configured on client',
-    })
-  }
+export async function handleCheckVaultStatus(
+  args: CheckVaultStatusArgs,
+  deps: HandlerDeps,
+): Promise<ToolResult> {
+  const { stellarNetwork } = deps
+  const fetchLedger = deps.fetchLedgerSequence ?? fetchLedgerSequence
 
   let currentLedger: number | null = null
+  let ledgerStatus: 'ok' | 'unavailable' = 'ok'
+  let ledgerError: string | undefined
+
   try {
-    const fetcher = fetchLedger ?? fetchLedgerSequence
-    currentLedger = await fetcher(stellarNetwork, {
-      ...(vault.sorobanRpcUrl !== undefined ? { sorobanRpcUrl: vault.sorobanRpcUrl } : {}),
-      ...(vault.rpcTimeoutMs !== undefined ? { rpcTimeoutMs: vault.rpcTimeoutMs } : {}),
+    currentLedger = await fetchLedger(stellarNetwork, {
+      sorobanRpcUrl: args.soroban_rpc_url,
+      rpcTimeoutMs: args.rpc_timeout_ms,
     })
-  } catch {
-    // If ledger sequence cannot be fetched, return null sequence
+  } catch (error) {
+    ledgerStatus = 'unavailable'
+    ledgerError = error instanceof Error ? error.message : String(error)
   }
 
   return ok({
-    configured: true,
-    mode: vault.mode,
-    vault_account: vault.nulthAccount,
-    allowed_payees: vault.allowedPayees,
+    success: true,
+    network: stellarNetwork,
     current_ledger_sequence: currentLedger,
-    expiry_ledger: vault.expiryLedger ?? null,
-    daily_cap: vault.dailyCapUsdc,
+    ledger_status: ledgerStatus,
+    ...(ledgerError !== undefined ? { ledger_error: ledgerError } : {}),
   })
 }
-

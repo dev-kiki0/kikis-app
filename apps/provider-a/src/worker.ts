@@ -1,221 +1,209 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { createPaymentMiddleware } from '@kikis/sdk'
-import { buildManifest, signManifest, TESTNET_USDC_CONTRACT } from './manifest.js'
-import { registerProvider } from './registry.js'
+import { HTTPException } from 'hono/http-exception'
+import { Keypair, StrKey } from '@stellar/stellar-sdk'
+import {
+  buildManifest,
+  signManifest,
+  TESTNET_USDC_CONTRACT,
+  MAINNET_USDC_CONTRACT,
+  type Manifest,
+} from './manifest.js'
+import {
+  buildPaymentChallenge,
+  parsePaymentHeader,
+  verifyPayment,
+  type PaymentRequirements,
+} from './payment.js'
+import {
+  getOrderBook,
+  clearOrderBookCache,
+  type OrderBookSnapshot,
+} from './orderbook.js'
+import {
+  recordTransaction,
+  type TransactionRecord,
+} from './transactions.js'
+
+export { clearOrderBookCache, getOrderBook }
 
 export interface Env {
   STELLAR_NETWORK: 'testnet' | 'mainnet'
-  STELLAR_PAYEE_SECRET?: string
-  STELLAR_PAYEE_ADDRESS?: string
+  STELLAR_PAYEE_SECRET: string
+  STELLAR_PAYEE_ADDRESS: string
   PUBLIC_BASE_URL?: string
   USDC_ASSET_CONTRACT?: string
-  SUPABASE_URL?: string
-  SUPABASE_SERVICE_ROLE_KEY?: string
-  SUPABASE?: unknown
+}
+
+const DEFAULT_BASE_URL = 'https://api-a.kikis-app.xyz'
+
+const PRICE_USDC = '0.01'
+
+const registrationThrottle = new Map<string, number>()
+const REGISTRATION_THROTTLE_MS = 60_000
+
+export function resetRegistrationThrottle(): void {
+  registrationThrottle.clear()
+}
+
+function resolveBaseUrl(env: Env): string {
+  return (env.PUBLIC_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+}
+
+function resolveUsdcContract(env: Env): string | undefined {
+  if (env.USDC_ASSET_CONTRACT) return env.USDC_ASSET_CONTRACT
+  return env.STELLAR_NETWORK === 'mainnet' ? MAINNET_USDC_CONTRACT : TESTNET_USDC_CONTRACT
+}
+
+function missingConfig(env: Env): string[] {
+  const missing: string[] = []
+  if (!env.STELLAR_PAYEE_SECRET) missing.push('STELLAR_PAYEE_SECRET')
+  if (!env.STELLAR_PAYEE_ADDRESS) missing.push('STELLAR_PAYEE_ADDRESS')
+  if (env.STELLAR_NETWORK === 'mainnet' && !env.USDC_ASSET_CONTRACT) {
+    missing.push('USDC_ASSET_CONTRACT')
+  }
+  return missing
+}
+
+function isValidPayeeAddress(address: string): boolean {
+  try {
+    return StrKey.isValidEd25519PublicKey(address)
+  } catch {
+    return false
+  }
+}
+
+function buildRequirements(env: Env): PaymentRequirements {
+  const providerUrl = `${resolveBaseUrl(env)}/price`
+  return {
+    scheme: 'exact',
+    network: env.STELLAR_NETWORK,
+    asset: resolveUsdcContract(env) ?? TESTNET_USDC_CONTRACT,
+    payTo: env.STELLAR_PAYEE_ADDRESS,
+    maxAmountRequired: PRICE_USDC,
+    resource: providerUrl,
+    description: 'Provider A price feed',
+    mimeType: 'application/json',
+    maxTimeoutSeconds: 60,
+    extra: {
+      providerUrl,
+    },
+  }
 }
 
 const app = new Hono<{ Bindings: Env }>()
 
-app.use('*', cors({
-  origin: '*',
-  allowMethods: ['GET', 'POST', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Payment-Signature', 'X-Payment', 'Authorization'],
-  exposeHeaders: ['X-Payment-Requirements', 'X-Payment-Response', 'Payment-Receipt'],
-}))
+app.use(
+  '*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Payment-Signature', 'X-Payment'],
+    exposeHeaders: ['X-Payment-Requirements', 'X-Payment-Response', 'Payment-Receipt'],
+    maxAge: 86400,
+  }),
+)
 
 app.get('/health', (c) => {
-  const env = c.env
-  const missing: string[] = []
-  if (!env.STELLAR_PAYEE_SECRET) missing.push('STELLAR_PAYEE_SECRET')
-  if (env.STELLAR_NETWORK === 'mainnet' && !env.USDC_ASSET_CONTRACT) {
-    missing.push('USDC_ASSET_CONTRACT')
-  }
+  const missing = missingConfig(c.env)
   if (missing.length > 0) {
     return c.json({ status: 'misconfigured', missing }, 503)
   }
+  if (!isValidPayeeAddress(c.env.STELLAR_PAYEE_ADDRESS)) {
+    return c.json({ status: 'misconfigured', missing: ['STELLAR_PAYEE_ADDRESS'] }, 503)
+  }
   return c.json({
     status: 'ok',
-    network: env.STELLAR_NETWORK,
-    payee: env.STELLAR_PAYEE_ADDRESS,
+    network: c.env.STELLAR_NETWORK,
+    payee: c.env.STELLAR_PAYEE_ADDRESS,
   })
 })
 
-app.get('/.well-known/kikis-app.json', async (c) => {
-  const env = c.env
-  const manifest = buildManifest({
-    network: env.STELLAR_NETWORK,
-    payee: env.STELLAR_PAYEE_ADDRESS ?? '',
-    baseUrl: env.PUBLIC_BASE_URL ?? new URL(c.req.url).origin,
-    usdcAssetContract: env.USDC_ASSET_CONTRACT ?? TESTNET_USDC_CONTRACT,
+app.get('/.well-known/kikis-app.json', (c) => {
+  const missing = missingConfig(c.env)
+  if (missing.length > 0) {
+    return c.json({ status: 'misconfigured', missing }, 503)
+  }
+
+  const manifest: Manifest = buildManifest({
+    network: c.env.STELLAR_NETWORK,
+    payee: c.env.STELLAR_PAYEE_ADDRESS,
+    baseUrl: resolveBaseUrl(c.env),
+    usdcContract: resolveUsdcContract(c.env),
   })
-  const signed = await signManifest(manifest, env.STELLAR_PAYEE_SECRET ?? '')
+
+  const signed = signManifest(manifest, c.env.STELLAR_PAYEE_SECRET)
   return c.json(signed)
 })
 
-app.use('/price', async (c, next) => {
-  const env = c.env
-  const middleware = createPaymentMiddleware({
-    network: env.STELLAR_NETWORK,
-    payee: env.STELLAR_PAYEE_ADDRESS ?? '',
-    secret: env.STELLAR_PAYEE_SECRET ?? '',
-    usdcAssetContract: env.USDC_ASSET_CONTRACT ?? TESTNET_USDC_CONTRACT,
-  })
-  return middleware(c, next)
-})
+app.options('/price', (c) => c.body(null, 204))
 
-app.get('/price', (c) => c.json({ price: '0.01', asset: 'USDC' }))
-
-// --- Orderbook cache (2s TTL, 30s stale window, in-flight coalescing) ---
-
-interface OrderBookSnapshot {
-  asks: Array<{ price: string; amount: string }>
-  bids: Array<{ price: string; amount: string }>
-}
-
-interface OrderBookCacheEntry {
-  data: OrderBookSnapshot
-  fetchedAt: number
-}
-
-const ORDERBOOK_TTL_MS = 2_000
-const ORDERBOOK_STALE_MS = 30_000
-const DEFAULT_ORDERBOOK_LIMIT = 20
-
-const orderBookCache = new Map<string, OrderBookCacheEntry>()
-const orderBookInFlight = new Map<string, Promise<OrderBookSnapshot>>()
-
-export function clearOrderBookCache(): void {
-  orderBookCache.clear()
-  orderBookInFlight.clear()
-}
-
-function orderBookCacheKey(network: 'testnet' | 'mainnet', pairId: number, limit: number): string {
-  return `${network}:${pairId}:${limit}`
-}
-
-function isOrderBookEntry(value: unknown): value is { price: string; amount: string } {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
+app.get('/price', async (c) => {
+  const missing = missingConfig(c.env)
+  if (missing.length > 0) {
+    return c.json({ status: 'misconfigured', missing }, 503)
   }
-  const entry = value as Record<string, unknown>
-  return typeof entry.price === 'string' && typeof entry.amount === 'string'
-}
 
-function isValidOrderBookSnapshot(value: unknown): value is OrderBookSnapshot {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false
+  const requirements = buildRequirements(c.env)
+  const paymentHeader = c.req.header('Payment-Signature') ?? c.req.header('X-Payment')
+
+  if (!paymentHeader) {
+    const challenge = buildPaymentChallenge(requirements)
+    return new Response(JSON.stringify({ error: 'Payment Required', requirements }), {
+      status: 402,
+      headers: {
+        'content-type': 'application/json',
+        'WWW-Authenticate': challenge,
+        'X-Payment-Requirements': challenge,
+      },
+    })
   }
-  const obj = value as Record<string, unknown>
-  return (
-    Array.isArray(obj.asks) &&
-    obj.asks.every(isOrderBookEntry) &&
-    Array.isArray(obj.bids) &&
-    obj.bids.every(isOrderBookEntry)
+
+  const parsed = parsePaymentHeader(paymentHeader)
+  if (!parsed) {
+    return c.json({ error: 'Invalid payment header' }, 400)
+  }
+
+  const verification = await verifyPayment(parsed, requirements)
+  if (!verification.ok) {
+    return c.json({ error: verification.reason ?? 'Payment verification failed' }, 402)
+  }
+
+  const record: TransactionRecord = {
+    id: verification.txHash ?? crypto.randomUUID(),
+    network: c.env.STELLAR_NETWORK,
+    payee: c.env.STELLAR_PAYEE_ADDRESS,
+    payer: verification.payer,
+    amount: PRICE_USDC,
+    asset: requirements.asset,
+    providerUrl: requirements.resource,
+    createdAt: new Date().toISOString(),
+  }
+  await recordTransaction(record)
+
+  const snapshot: OrderBookSnapshot = await getOrderBook(c.env.STELLAR_NETWORK, 5)
+
+  return c.json(
+    {
+      price: PRICE_USDC,
+      network: c.env.STELLAR_NETWORK,
+      orderbook: snapshot.data,
+      stale: snapshot.stale,
+    },
+    200,
+    {
+      'X-Payment-Response': verification.receipt ?? 'settled',
+      'Payment-Receipt': verification.receipt ?? 'settled',
+    },
   )
-}
-
-function horizonOrderBookUrl(network: 'testnet' | 'mainnet', pairId: number, limit: number): string {
-  const base = network === 'mainnet'
-    ? 'https://horizon.stellar.org'
-    : 'https://horizon-testnet.stellar.org'
-  return `${base}/order_book?selling_asset_type=native&buying_asset_type=credit_alphanum4&buying_asset_code=USDC&buying_asset_issuer=${TESTNET_USDC_CONTRACT}&limit=${limit}&pair_id=${pairId}`
-}
-
-export async function getOrderBook(
-  network: 'testnet' | 'mainnet',
-  pairId: number,
-  limit: number = DEFAULT_ORDERBOOK_LIMIT,
-): Promise<{ data: OrderBookSnapshot; stale: boolean }> {
-  const key = orderBookCacheKey(network, pairId, limit)
-  const now = Date.now()
-  const cached = orderBookCache.get(key)
-
-  if (cached && now - cached.fetchedAt < ORDERBOOK_TTL_MS) {
-    return { data: cached.data, stale: false }
-  }
-
-  let inFlight = orderBookInFlight.get(key)
-  if (!inFlight) {
-    inFlight = (async () => {
-      const res = await fetch(horizonOrderBookUrl(network, pairId, limit))
-      if (!res.ok) {
-        throw new Error(`Horizon responded ${res.status}`)
-      }
-      const raw: unknown = await res.json()
-      if (!isValidOrderBookSnapshot(raw)) {
-        throw new Error('Malformed Horizon orderbook payload')
-      }
-      orderBookCache.set(key, { data: raw, fetchedAt: Date.now() })
-      return raw
-    })()
-    orderBookInFlight.set(key, inFlight)
-    inFlight.finally(() => orderBookInFlight.delete(key)).catch(() => {})
-  }
-
-  try {
-    const data = await inFlight
-    return { data, stale: false }
-  } catch (err) {
-    if (cached && now - cached.fetchedAt < ORDERBOOK_STALE_MS) {
-      return { data: cached.data, stale: true }
-    }
-    throw err
-  }
-}
-
-// --- Manifest registration throttle ---
-
-const REGISTRATION_WINDOW_MS = 60_000
-let lastRegistrationAt = 0
-let registrationInFlight: Promise<void> | null = null
-
-export function resetRegistrationThrottle(): void {
-  lastRegistrationAt = 0
-  registrationInFlight = null
-}
-
-function scheduleRegistration(env: Env, signed: unknown, baseUrl: string): void {
-  const now = Date.now()
-  if (registrationInFlight) return
-  if (now - lastRegistrationAt < REGISTRATION_WINDOW_MS) return
-
-  lastRegistrationAt = now
-  registrationInFlight = registerProvider({
-    supabase: env.SUPABASE,
-    manifest: signed,
-    baseUrl,
-    verified: true,
-  })
-    .catch((err) => {
-      console.error('Failed to register provider manifest:', err)
-    })
-    .finally(() => {
-      registrationInFlight = null
-    })
-}
-
-app.post('/apps', async (c) => {
-  const env = c.env
-  const body = (await c.req.json().catch(() => ({}))) as { name?: string }
-  const baseUrl = env.PUBLIC_BASE_URL ?? new URL(c.req.url).origin
-  const manifest = buildManifest({
-    network: env.STELLAR_NETWORK,
-    payee: env.STELLAR_PAYEE_ADDRESS ?? '',
-    baseUrl,
-    usdcAssetContract: env.USDC_ASSET_CONTRACT ?? TESTNET_USDC_CONTRACT,
-  })
-  const signed = await signManifest(manifest, env.STELLAR_PAYEE_SECRET ?? '')
-
-  if (env.SUPABASE) {
-    scheduleRegistration(env, signed, baseUrl)
-  }
-
-  return c.json({ ok: true, name: body.name ?? null, manifest: signed }, 201)
 })
 
-export default {
-  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return app.fetch(request, env, ctx)
-  },
-}
+app.onError((err, c) => {
+  if (err instanceof HTTPException) {
+    return err.getResponse()
+  }
+  console.error('provider-a worker error', err)
+  return c.json({ error: 'Internal Server Error' }, 500)
+})
+
+export default app
